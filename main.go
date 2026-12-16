@@ -28,7 +28,7 @@ func (m model) Init() tea.Cmd {
 	if m.editor.WatchMode {
 		cmds = append(cmds, internal.WatchCmd())
 	}
-	if m.editor.ShowTimer || m.editor.Autoplay {
+	if m.editor.ShowTimer || m.editor.Autoplay || m.editor.CountdownActive {
 		cmds = append(cmds, internal.TickCmd())
 	}
 	if len(cmds) > 0 {
@@ -62,7 +62,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case internal.TickMsg:
 		var cmd tea.Cmd
-		if m.editor.ShowTimer || m.editor.Autoplay {
+		if m.editor.ShowTimer || m.editor.Autoplay || m.editor.CountdownActive {
 			if m.editor.Autoplay {
 				m.editor.TickAutoplay(&m.deck)
 			}
@@ -240,6 +240,8 @@ Options:
       --export-html    Export presentation to standalone HTML file
       --config <path>  Load configuration from config file (INI-style key: value)
       --lint           Validate DAG topology for broken links, unreachable slides, and dead ends
+      --timer <dur>    Start a live countdown talk timer (e.g. 5m or 2m30s); press C to reset
+      --present        Start directly in Zen mode for clean screen-sharing
       --test-code      Execute and verify all code snippets in presentation
       --run-slide <N>  Execute code block on slide N and print output
   -v, --version        Show version information
@@ -302,6 +304,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	var lintDAG bool
 	var showRadar bool
 	var cfgPath string
+	var countdown time.Duration
+	var zenPresent bool
 
 	// Pre-scan for --config to load settings before flag overrides
 	for i := 0; i < len(args); i++ {
@@ -467,6 +471,28 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			}
 		case strings.HasPrefix(arg, "--start-at="):
 			fmt.Sscanf(strings.TrimPrefix(arg, "--start-at="), "%d", &startAt)
+		case arg == "--present":
+			zenPresent = true
+		case arg == "--timer":
+			if i+1 < len(args) {
+				i++
+				if d, err := time.ParseDuration(args[i]); err == nil {
+					countdown = d
+				} else {
+					fmt.Fprintf(stderr, "error: invalid --timer duration %q\n", args[i])
+					return 1
+				}
+			} else {
+				fmt.Fprintln(stderr, "error: --timer requires a duration (e.g. 5m or 2m30s)")
+				return 1
+			}
+		case strings.HasPrefix(arg, "--timer="):
+			if d, err := time.ParseDuration(strings.TrimPrefix(arg, "--timer=")); err == nil {
+				countdown = d
+			} else {
+				fmt.Fprintf(stderr, "error: invalid --timer duration %q\n", arg)
+				return 1
+			}
 		default:
 			fileArgs = append(fileArgs, arg)
 		}
@@ -858,6 +884,16 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		}
 		m.editor.AutoplayInterval = autoplaySec
 		m.editor.AutoplayCountdown = autoplaySec
+	}
+
+	if countdown > 0 {
+		m.editor.CountdownDuration = countdown
+		m.editor.CountdownActive = true
+		m.editor.TimerStart = time.Now()
+	}
+
+	if zenPresent {
+		m.editor.ZenMode = true
 	}
 
 	if os.Getenv("TERMDECK_NO_RUN") == "1" {

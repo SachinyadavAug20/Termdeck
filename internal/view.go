@@ -3106,6 +3106,19 @@ func View(d Deck, e Editor, width, height int) string {
 	totalSlides := len(d.Slides)
 	progressLine := renderProgressLine(curSlide, totalSlides, width)
 
+	// In Zen mode with --timer, show the countdown in the bottom-right corner
+	// alongside the subtle bottom progress hairline.
+	if e.ZenMode && e.CountdownActive && e.CountdownDuration > 0 {
+		tt, tc := countdownDisplay(e)
+		tw := lipgloss.Width(tt)
+		hairlineW := width - tw - 4
+		if hairlineW < 10 {
+			hairlineW = 10
+		}
+		hairline := renderProgressLine(curSlide, totalSlides, hairlineW)
+		progressLine = hairline + "  " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc)).Render(tt)
+	}
+
 	var sb strings.Builder
 	sb.WriteString(body)
 	if notesOverlay != "" {
@@ -3120,6 +3133,28 @@ func View(d Deck, e Editor, width, height int) string {
 	sb.WriteString(progressLine)
 
 	return sb.String()
+}
+
+// countdownDisplay renders the remaining --timer countdown as (text, themeColorKey).
+// It returns red (Laser) when in overtime, yellow (Warning) at or under one minute,
+// and normal (Success) otherwise.
+func countdownDisplay(e Editor) (string, string) {
+	remaining := e.CountdownDuration - time.Since(e.TimerStart)
+	overtime := time.Since(e.TimerStart) - e.CountdownDuration
+	if overtime > 0 {
+		om := int(overtime.Minutes())
+		os := int(overtime.Seconds()) % 60
+		return fmt.Sprintf("⏳ +%02d:%02d", om, os), currentTheme.Laser
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	mins := int(remaining.Minutes())
+	secs := int(remaining.Seconds()) % 60
+	if remaining <= time.Minute {
+		return fmt.Sprintf("⏳ %02d:%02d", mins, secs), currentTheme.Warning
+	}
+	return fmt.Sprintf("⏳ %02d:%02d", mins, secs), currentTheme.Success
 }
 
 func navStatus(d Deck, e Editor, w int) string {
@@ -3156,7 +3191,7 @@ func navStatus(d Deck, e Editor, w int) string {
 	if e.WatchMode {
 		left += "  ·  [watch]"
 	}
-	if e.ShowTimer && !e.TimerStart.IsZero() {
+	if e.ShowTimer && !e.TimerStart.IsZero() && !e.CountdownActive {
 		elapsed := int(time.Since(e.TimerStart).Seconds())
 		if elapsed < 0 {
 			elapsed = 0
@@ -3170,6 +3205,12 @@ func navStatus(d Deck, e Editor, w int) string {
 			timerStr = fmt.Sprintf("⏱ %d:%02d:%02d", hours, mins, secs)
 		}
 		left += "  ·  [" + timerStr + "]"
+	}
+
+	var countdownSegment string
+	if e.CountdownActive && e.CountdownDuration > 0 {
+		tt, tc := countdownDisplay(e)
+		countdownSegment = "  ·  [" + lipgloss.NewStyle().Foreground(lipgloss.Color(tc)).Render(tt) + "]"
 	}
 	if e.Dirty {
 		left += "  ·  [modified]"
@@ -3239,8 +3280,8 @@ func navStatus(d Deck, e Editor, w int) string {
 		left += "  ·  " + e.Message
 	}
 	right := "? help · / jump · M map · K track · P route · H history · : menu · J fork · W waypoint · V radar · U fork · [ / ] hop · o grid · f focus · X run · y yank · E export · S stats · A auto · b blank · c timer · r reload · L lines · z zen · x task · tab align · t theme · n notes · i edit · ^n add · ^d del · ^s save · u undo · q quit"
-	status := left + "  ·  " + right
-	return dimStyle.Width(w).Render(status)
+	status := dimStyle.Render(left) + countdownSegment + dimStyle.Render("  ·  "+right)
+	return lipgloss.NewStyle().Width(w).Render(status)
 }
 
 func editStatus(e Editor, w int) string {

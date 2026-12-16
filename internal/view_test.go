@@ -2122,3 +2122,70 @@ func BenchmarkRenderView(b *testing.B) {
 		_ = View(d, ed, 120, 30)
 	}
 }
+
+func TestCountdownTimerView(t *testing.T) {
+	d := Deck{
+		Slides: []Slide{{Blocks: []Block{{Kind: BlockParagraph, Text: "Countdown Talk"}}}},
+	}
+	ed := NewEditor("test.deck.md")
+
+	// Countdown inactive: no countdown glyph
+	out := stripANSI(navStatus(d, ed, 120))
+	if strings.Contains(out, "⏳") {
+		t.Errorf("expected no countdown glyph when countdown is inactive, got: %q", out)
+	}
+
+	// Countdown active: 4 min 32 sec remaining -> normal color
+	ed.CountdownDuration = 5 * time.Minute
+	ed.CountdownActive = true
+	ed.TimerStart = time.Now().Add(-28 * time.Second)
+	out = stripANSI(navStatus(d, ed, 120))
+	if !strings.Contains(out, "⏳ 04:") {
+		t.Errorf("expected countdown minute 4 (normal color), got: %q", out)
+	}
+
+	// At or under one minute -> warning color (time still shown)
+	ed.TimerStart = time.Now().Add(-4*time.Minute - 40*time.Second)
+	out = stripANSI(navStatus(d, ed, 120))
+	if !strings.Contains(out, "⏳ 00:") {
+		t.Errorf("expected countdown under 1 minute (warning color), got: %q", out)
+	}
+
+	// Overtime -> shows +00:
+	ed.TimerStart = time.Now().Add(-5*time.Minute - 25*time.Second)
+	out = stripANSI(navStatus(d, ed, 120))
+	if !strings.Contains(out, "⏳ +00:") {
+		t.Errorf("expected overtime countdown (+00:), got: %q", out)
+	}
+
+	// Stopwatch still shown when countdown is not active
+	ed.CountdownActive = false
+	ed.ShowTimer = true
+	ed.TimerStart = time.Now().Add(-5*time.Minute - 23*time.Second)
+	out = stripANSI(navStatus(d, ed, 120))
+	if !strings.Contains(out, "⏱ 05:23") {
+		t.Errorf("expected stopwatch [⏱ 05:23], got: %q", out)
+	}
+}
+
+func TestZenCountdownBottomRight(t *testing.T) {
+	d := Deck{
+		Slides: []Slide{{Blocks: []Block{{Kind: BlockParagraph, Text: "Zen Talk"}}}},
+	}
+	ed := NewEditor("test.deck.md")
+	ed.ZenMode = true
+	ed.CountdownDuration = 2 * time.Minute
+	ed.CountdownActive = true
+	ed.TimerStart = time.Now().Add(-30 * time.Second)
+
+	out := stripANSI(View(d, ed, 100, 30))
+	if !strings.Contains(out, "Zen Talk") {
+		t.Errorf("expected zen view to contain slide content, got: %q", out)
+	}
+	if strings.Contains(out, "slide 1/1") || strings.Contains(out, "help") {
+		t.Errorf("expected zen mode to omit status bar, got: %q", out)
+	}
+	if !strings.Contains(out, "⏳ 01:") {
+		t.Errorf("expected zen bottom-right countdown (⏳ 01:), got: %q", out)
+	}
+}

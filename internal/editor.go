@@ -61,6 +61,8 @@ type Editor struct {
 	ShowLineNumbers   bool
 	ShowTimer         bool
 	TimerStart        time.Time
+	CountdownDuration time.Duration
+	CountdownActive   bool
 	WatchMode         bool
 	Theme             string
 	ShowOverview      bool
@@ -2544,8 +2546,12 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 
 	case "C":
 		e.TimerStart = time.Now()
-		e.ShowTimer = true
-		e.Message = "timer: reset to 00:00"
+		if e.CountdownActive {
+			e.Message = "countdown reset"
+		} else {
+			e.ShowTimer = true
+			e.Message = "timer: reset to 00:00"
+		}
 		return TickCmd()
 
 	case "r", "R":

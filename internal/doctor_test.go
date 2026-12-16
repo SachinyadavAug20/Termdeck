@@ -234,5 +234,3 @@ func TestCustomDoctorCheck_OCP(t *testing.T) {
 		t.Fatalf("expected custom 'Spelling' check to be executed by engine")
 	}
 }
-
-

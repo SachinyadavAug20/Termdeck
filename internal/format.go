@@ -180,31 +180,34 @@ func formatDirective(line string) string {
 	case "tags", "tag":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::tags: %s", rest)
+		return fmt.Sprintf("::tags %s", rest)
 	case "track":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::track: %s", rest)
+		return fmt.Sprintf("::track %s", rest)
 	case "route":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::route: %s", rest)
+		return fmt.Sprintf("::route %s", rest)
 	case "loop":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::loop: %s", rest)
+		return fmt.Sprintf("::loop %s", rest)
 	case "bg":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::bg: %s", rest)
+		return fmt.Sprintf("::bg %s", rest)
 	case "align":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::align: %s", rest)
+		return fmt.Sprintf("::align %s", rest)
 	case "note", "notes":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)
-		return fmt.Sprintf("::note: %s", rest)
+		if rest == "" {
+			return "::notes"
+		}
+		return fmt.Sprintf("::notes %s", rest)
 	case "branch":
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimSpace(rest)

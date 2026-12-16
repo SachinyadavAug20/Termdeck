@@ -1140,4 +1140,3 @@ End
 		t.Fatalf("expected topology summary in FormatGraphCLI output, got:\n%s", out)
 	}
 }
-

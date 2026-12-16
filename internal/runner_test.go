@@ -430,5 +430,3 @@ func TestCustomLanguageRunner_OCP(t *testing.T) {
 		t.Fatalf("expected mock zig runner output, got: %+v", res)
 	}
 }
-
-

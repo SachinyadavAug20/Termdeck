@@ -66,29 +66,29 @@ func TestFormatDeckDirectives(t *testing.T) {
 :: custom:  value
 `
 	formatted := FormatDeck(input)
-	if !strings.Contains(formatted, "::tags: intro, guide") {
+	if !strings.Contains(formatted, "::tags intro, guide") {
 		t.Errorf("expected normalized ::tags, got:\n%s", formatted)
 	}
 	if !strings.Contains(formatted, "::branch [1] Learn More -> learn") {
 		t.Errorf("expected normalized ::branch, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::track: devs") {
+	if !strings.Contains(formatted, "::track devs") {
 		t.Errorf("expected normalized ::track, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::route: quick-tour") {
+	if !strings.Contains(formatted, "::route quick-tour") {
 		t.Errorf("expected normalized ::route, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::loop: 5") {
+	if !strings.Contains(formatted, "::loop 5") {
 		t.Errorf("expected normalized ::loop, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::bg: #1a1b26") {
+	if !strings.Contains(formatted, "::bg #1a1b26") {
 		t.Errorf("expected normalized ::bg, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::align: center") {
+	if !strings.Contains(formatted, "::align center") {
 		t.Errorf("expected normalized ::align, got:\n%s", formatted)
 	}
-	if !strings.Contains(formatted, "::note: Remember to explain this well!") {
-		t.Errorf("expected normalized ::note, got:\n%s", formatted)
+	if !strings.Contains(formatted, "::notes Remember to explain this well!") {
+		t.Errorf("expected normalized ::notes, got:\n%s", formatted)
 	}
 	if !strings.Contains(formatted, ":: custom:  value") {
 		t.Errorf("expected custom directive preserved, got:\n%s", formatted)

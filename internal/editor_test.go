@@ -3368,4 +3368,3 @@ Wrap-up.
 		t.Fatalf("expected ShowWaypointModal true after 'w'")
 	}
 }
-
