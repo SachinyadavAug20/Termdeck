@@ -158,6 +158,38 @@ These speaker notes must NOT be rendered on audience slides.
 	}
 }
 
+func TestExportHTMLAnimAndLinks(t *testing.T) {
+	src := `# Anim & Link
+
+::anim speed=700ms
+frame one
+::frame
+frame two
+::endanim
+
+See [PR #802](https://github.com/meshery/meshsync/pull/802).
+`
+	d := ParseDeck(src)
+	out := ExportHTML(d, "")
+	if !strings.Contains(out, `class="anim-block"`) || !strings.Contains(out, `data-speed="700"`) {
+		t.Errorf("expected anim block in HTML export")
+	}
+	if !strings.Contains(out, "frame one") || !strings.Contains(out, "frame two") {
+		t.Errorf("expected both animation frames in HTML export")
+	}
+	if !strings.Contains(out, `href="https://github.com/meshery/meshsync/pull/802"`) {
+		t.Errorf("expected anchor tag for markdown link in HTML export")
+	}
+	if !strings.Contains(out, ">PR #802</a>") {
+		t.Errorf("expected link label inside anchor in HTML export")
+	}
+	// Bare URL auto-linking
+	bare := formatInlineHTML("Visit https://example.com/docs.")
+	if !strings.Contains(bare, `href="https://example.com/docs"`) {
+		t.Errorf("expected bare URL anchor, got %s", bare)
+	}
+}
+
 func TestExportHTMLFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	outPath := filepath.Join(tmpDir, "sub", "deck.html")

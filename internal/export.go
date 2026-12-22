@@ -17,7 +17,7 @@ var (
 )
 
 func formatInlineHTML(s string) string {
-	// 1. Extract code spans first to avoid asterisk style collision
+	// 1. Extract code spans first to avoid asterisk/link collisions
 	var codeSpans []string
 	placeholder := "\x00CODE"
 	replaced := reExportInlineCode.ReplaceAllStringFunc(s, func(m string) string {
@@ -27,19 +27,54 @@ func formatInlineHTML(s string) string {
 		return fmt.Sprintf("%s%d\x00", placeholder, idx)
 	})
 
-	// 2. Escape HTML on general text
-	escaped := html.EscapeString(replaced)
+	// 2. Extract markdown links and bare URLs before escaping
+	var linkSpans []string
+	work := reInlineLink.ReplaceAllStringFunc(replaced, func(m string) string {
+		sub := reInlineLink.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		url := strings.TrimSpace(sub[2])
+		label := strings.TrimSpace(sub[1])
+		if label == "" {
+			label = url
+		}
+		idx := len(linkSpans)
+		linkSpans = append(linkSpans, fmt.Sprintf(`<a href="%s" target="_blank" rel="noopener">%s</a>`, html.EscapeString(url), formatPlainInlineHTML(label)))
+		return fmt.Sprintf("\x00LINK%d\x00", idx)
+	})
+	work = reBareURL.ReplaceAllStringFunc(work, func(m string) string {
+		url := trimTrailingURLPunct(m)
+		trailing := m[len(url):]
+		idx := len(linkSpans)
+		linkSpans = append(linkSpans, fmt.Sprintf(`<a href="%s" target="_blank" rel="noopener">%s</a>`, html.EscapeString(url), html.EscapeString(url)))
+		return fmt.Sprintf("\x00LINK%d\x00", idx) + trailing
+	})
 
-	// 3. Bold & Italic
+	// 3. Escape HTML on general text
+	escaped := html.EscapeString(work)
+
+	// 4. Bold & Italic
 	escaped = reExportBold.ReplaceAllString(escaped, "<strong>$1</strong>")
 	escaped = reExportItalic.ReplaceAllString(escaped, "<em>$1</em>")
 
-	// 4. Restore code spans with HTML escaping
+	// 5. Restore link placeholders and code spans
+	for i, link := range linkSpans {
+		escaped = strings.ReplaceAll(escaped, fmt.Sprintf("\x00LINK%d\x00", i), link)
+	}
 	for i, code := range codeSpans {
 		token := fmt.Sprintf("%s%d\x00", placeholder, i)
 		escaped = strings.ReplaceAll(escaped, token, "<code>"+html.EscapeString(code)+"</code>")
 	}
 
+	return escaped
+}
+
+// formatPlainInlineHTML escapes and emphasizes text inside a link label.
+func formatPlainInlineHTML(s string) string {
+	escaped := html.EscapeString(s)
+	escaped = reExportBold.ReplaceAllString(escaped, "<strong>$1</strong>")
+	escaped = reExportItalic.ReplaceAllString(escaped, "<em>$1</em>")
 	return escaped
 }
 
@@ -143,6 +178,34 @@ func renderBlockHTML(blk Block, baseDir string) string {
 			codeEscaped = append(codeEscaped, html.EscapeString(line))
 		}
 		return fmt.Sprintf("    <div class=\"code-block\"%s><div class=\"code-header\"><span class=\"code-lang\">%s</span><button class=\"code-run-btn\" onclick=\"runCodeSnippet(this)\">▶ Run</button></div><pre><code>%s</code></pre><div class=\"code-output\" style=\"display:none;\"></div></div>\n", langBadge, html.EscapeString(langText), strings.Join(codeEscaped, "\n"))
+
+	case BlockAnim:
+		frames := blk.Frames
+		if len(frames) == 0 && len(blk.Lines) > 0 {
+			frames = [][]string{blk.Lines}
+		}
+		if len(frames) == 0 {
+			return ""
+		}
+		speed := blk.AnimSpeedMs
+		if speed <= 0 {
+			speed = 800
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("    <div class=\"anim-block\" data-speed=\"%d\">\n", speed))
+		for i, frame := range frames {
+			active := ""
+			if i == 0 {
+				active = " active"
+			}
+			lines := make([]string, len(frame))
+			for j, l := range frame {
+				lines[j] = html.EscapeString(l)
+			}
+			sb.WriteString(fmt.Sprintf("      <pre class=\"anim-frame%s\">%s</pre>\n", active, strings.Join(lines, "\n")))
+		}
+		sb.WriteString("    </div>\n")
+		return sb.String()
 
 	case BlockTable:
 		var sb strings.Builder
@@ -410,6 +473,24 @@ func generateDeckCSS(theme Theme) string {
     font-family: ui-monospace, monospace;
     font-size: 0.85rem;
     color: #a7f3d0;
+  }
+  .anim-block {
+    width: 100%;
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .anim-frame {
+    display: none;
+    margin: 0;
+  }
+  .anim-frame.active {
+    display: block;
+  }
+  a {
+    color: var(--accent);
+    text-decoration: underline;
   }
   pre {
     padding: 1rem 1.25rem;
@@ -736,6 +817,19 @@ func generateDeckJS(totalSlides int) string {
     if (diff < -50) updateSlide(currentSlide + 1);
     if (diff > 50) updateSlide(currentSlide - 1);
   }, false);
+
+  // Auto-cycle ::anim frame blocks
+  document.querySelectorAll('.anim-block').forEach((block) => {
+    const frames = block.querySelectorAll('.anim-frame');
+    if (frames.length < 2) return;
+    const speed = parseInt(block.getAttribute('data-speed') || '800', 10);
+    let frameIdx = 0;
+    setInterval(() => {
+      frames[frameIdx].classList.remove('active');
+      frameIdx = (frameIdx + 1) %% frames.length;
+      frames[frameIdx].classList.add('active');
+    }, Math.max(speed, 100));
+  });
 
   updateSlide(1);
 `, totalSlides)

@@ -617,7 +617,7 @@ func TestViewZenMode(t *testing.T) {
 		t.Errorf("expected normal view to contain status bar, got %q", normalOut)
 	}
 
-	// Zen mode hides status bar but retains slide content and progress line
+	// Zen mode hides all footer chrome: status bar, hints, and progress line.
 	ed.ZenMode = true
 	zenOut := stripANSI(View(d, ed, 80, 24))
 	if strings.Contains(zenOut, "slide 1/1") || strings.Contains(zenOut, "help") {
@@ -629,8 +629,11 @@ func TestViewZenMode(t *testing.T) {
 	if !strings.Contains(zenOut, "Clean presentation content.") {
 		t.Errorf("expected zen mode to contain slide body, got %q", zenOut)
 	}
-	if !strings.Contains(zenOut, "─") {
-		t.Errorf("expected zen mode to retain progress line, got %q", zenOut)
+	if strings.Contains(zenOut, "─") {
+		t.Errorf("expected zen mode to omit progress line, got %q", zenOut)
+	}
+	if lines := strings.Split(strings.TrimRight(zenOut, "\n"), "\n"); len(lines) > 24 {
+		t.Errorf("expected zen mode to fit within terminal height, got %d lines", len(lines))
 	}
 }
 
@@ -1178,7 +1181,7 @@ func TestRenderRunnerCardAndView(t *testing.T) {
 
 	// Running banner
 	banner := stripANSI(renderRunningBanner("go", 80))
-	if !strings.Contains(banner, "Executing [go]") {
+	if !strings.Contains(banner, "Running go") {
 		t.Fatalf("unexpected banner: %s", banner)
 	}
 
@@ -1198,17 +1201,51 @@ func TestRenderRunnerCardAndView(t *testing.T) {
 	ed.RunnerResult = resSuccess
 
 	viewStr := stripANSI(View(d, ed, 100, 30))
-	if !strings.Contains(viewStr, "Live Terminal Runner") || !strings.Contains(viewStr, "All systems operational") {
+	if !strings.Contains(viewStr, "Command Output") || !strings.Contains(viewStr, "All systems operational") {
 		t.Fatalf("expected runner card in View, got:\n%s", viewStr)
 	}
 
 	// View with code running
 	ed.ShowRunner = false
 	ed.RunningCode = true
+	ed.RunningStart = time.Now()
 	ed.BlockIdx = 1
 	viewRunning := stripANSI(View(d, ed, 100, 30))
-	if !strings.Contains(viewRunning, "Executing [sh]") {
+	if !strings.Contains(viewRunning, "Running sh") {
 		t.Fatalf("expected running banner in View, got:\n%s", viewRunning)
+	}
+	if !strings.Contains(viewRunning, "running code") {
+		t.Fatalf("expected status indicator, got:\n%s", viewRunning)
+	}
+}
+
+func TestRenderRunningCardAnimation(t *testing.T) {
+	SetCurrentTheme("tokyo-night")
+	frame0 := stripANSI(renderRunningCard("bash", 80, 0, 1500*time.Millisecond))
+	frame8 := stripANSI(renderRunningCard("bash", 80, 8, 1500*time.Millisecond))
+
+	if !strings.Contains(frame0, "Running bash") {
+		t.Fatalf("expected loader header, got:\n%s", frame0)
+	}
+	if !strings.Contains(frame0, "1.5s") || !strings.Contains(frame0, "Output will appear automatically") {
+		t.Fatalf("expected elapsed time and output hint, got:\n%s", frame0)
+	}
+	if !strings.Contains(frame0, spinnerFrames[0]) || !strings.Contains(frame8, spinnerFrames[8]) {
+		t.Fatalf("expected spinner glyphs to advance between frames")
+	}
+	if !strings.Contains(frame0, "█") {
+		t.Fatalf("expected animated activity bar, got:\n%s", frame0)
+	}
+	if frame0 == frame8 {
+		t.Errorf("expected loading art to change between frames")
+	}
+	for _, line := range strings.Split(frame0, "\n") {
+		if w := len([]rune(line)); w > 80 {
+			t.Errorf("running card line exceeds 80 cols (%d): %q", w, line)
+		}
+	}
+	if got := formatRunElapsed(65 * time.Second); got != "1m05s" {
+		t.Errorf("expected 1m05s, got %q", got)
 	}
 }
 
@@ -1290,6 +1327,94 @@ func TestRenderFocusModeView(t *testing.T) {
 	nav := stripANSI(navStatus(d, ed, 240))
 	if !strings.Contains(nav, "running code") || !strings.Contains(nav, "zoom: on") {
 		t.Fatalf("expected navStatus badges for running code and zoom, got:\n%s", nav)
+	}
+}
+
+func TestInlineStyleLinks(t *testing.T) {
+	out := inlineStyle("Open [PR #802](https://github.com/meshery/meshsync/pull/802) now")
+	if !strings.Contains(out, "\x1b]8;;https://github.com/meshery/meshsync/pull/802\x07") {
+		t.Errorf("expected OSC 8 hyperlink sequence, got %q", out)
+	}
+	if !strings.Contains(out, "PR #802") {
+		t.Errorf("expected link label rendered, got %q", out)
+	}
+	if strings.Contains(out, "](https://") {
+		t.Errorf("expected markdown syntax stripped, got %q", out)
+	}
+
+	bare := inlineStyle("Visit https://example.com/docs.")
+	if !strings.Contains(bare, "\x1b]8;;https://example.com/docs\x07") {
+		t.Errorf("expected bare URL auto-linked, got %q", bare)
+	}
+	if !strings.Contains(bare, "https://example.com/docs") {
+		t.Errorf("expected URL label preserved, got %q", bare)
+	}
+
+	codeAndLink := inlineStyle("Use `go test` — see [docs](https://example.com/docs)")
+	if !strings.Contains(codeAndLink, "go test") || !strings.Contains(codeAndLink, "https://example.com/docs") {
+		t.Errorf("expected code span and link both rendered, got %q", codeAndLink)
+	}
+}
+
+func TestRenderAnimBlockFrames(t *testing.T) {
+	blk := Block{
+		Kind:        BlockAnim,
+		Lang:        "text",
+		AnimSpeedMs: 500,
+		Frames: [][]string{
+			{"frame A", "line 2"},
+			{"frame B"},
+		},
+	}
+	f0 := stripANSI(renderBlockFrame(blk, 70, 20, "", false, false, "", 0, false, 0))
+	f1 := stripANSI(renderBlockFrame(blk, 70, 20, "", false, false, "", 0, false, 1))
+	if !strings.Contains(f0, "frame A") || strings.Contains(f0, "frame B") {
+		t.Errorf("unexpected frame 0 render:\n%s", f0)
+	}
+	if !strings.Contains(f1, "frame B") || strings.Contains(f1, "frame A") {
+		t.Errorf("unexpected frame 1 render:\n%s", f1)
+	}
+	if !strings.Contains(f0, "1/2") || !strings.Contains(f1, "2/2") {
+		t.Errorf("expected frame counters in renders:\n%s\n%s", f0, f1)
+	}
+	if strings.Count(f0, "\n") != strings.Count(f1, "\n") {
+		t.Errorf("expected stable box height across frames: %d vs %d lines", strings.Count(f0, "\n"), strings.Count(f1, "\n"))
+	}
+}
+
+func TestRenderAnimatedSlideAt80Cols(t *testing.T) {
+	src := `# Before vs After
+
+:::columns
+:::col
+::anim speed=800ms
+  left frame one
+::frame
+  left frame two
+::endanim
+:::col
+::anim speed=800ms
+  right frame one
+::frame
+  right frame two
+::endanim
+:::
+`
+	d := ParseDeck(src)
+	ed := NewEditor("test.deck.md")
+	view0 := stripANSI(View(d, ed, 80, 24))
+	if !strings.Contains(view0, "left frame one") || !strings.Contains(view0, "right frame one") {
+		t.Fatalf("expected first frames side by side, got:\n%s", view0)
+	}
+	ed.AnimFrames = map[int]int{0: 1}
+	view1 := stripANSI(View(d, ed, 80, 24))
+	if !strings.Contains(view1, "left frame two") || !strings.Contains(view1, "right frame two") {
+		t.Fatalf("expected second frames side by side, got:\n%s", view1)
+	}
+	for _, line := range strings.Split(view1, "\n") {
+		if len([]rune(line)) > 80 {
+			t.Errorf("line exceeds 80 columns (%d): %q", len([]rune(line)), line)
+		}
 	}
 }
 

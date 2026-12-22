@@ -23,11 +23,32 @@ func TickCmd() tea.Cmd {
 	})
 }
 
+// AnimTickMsg drives auto-cycling animation frame blocks (::anim).
+type AnimTickMsg time.Time
+
+func AnimTickCmd(interval time.Duration) tea.Cmd {
+	if interval <= 0 {
+		interval = 800 * time.Millisecond
+	}
+	return tea.Tick(interval, func(t time.Time) tea.Msg {
+		return AnimTickMsg(t)
+	})
+}
+
 type WatchMsg time.Time
 
 func WatchCmd() tea.Cmd {
 	return tea.Tick(500*time.Millisecond, func(t time.Time) tea.Msg {
 		return WatchMsg(t)
+	})
+}
+
+// SpinnerTickMsg drives the animated loading card while a code block runs.
+type SpinnerTickMsg time.Time
+
+func SpinnerTickCmd() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg {
+		return SpinnerTickMsg(t)
 	})
 }
 
@@ -81,8 +102,12 @@ type Editor struct {
 	GraphMapFiltering bool
 	GraphMapViewMode  int // 0: Tree / Flow, 1: Detailed List, 2: Topology Metrics
 	RunningCode       bool
+	RunningStart      time.Time
+	SpinnerFrame      int
 	ShowRunner        bool
 	RunnerResult      *ExecResult
+	AnimFrames        map[int]int
+	AnimPaused        bool
 	FocusMode         bool
 	FocusScroll       int
 	ActiveTrack       string
@@ -116,7 +141,32 @@ func NewEditor(filePath string) Editor {
 		AutoplayCountdown: 5,
 		AutoplayLoop:      true,
 		LoopCounters:      make(map[int]int),
+		AnimFrames:        make(map[int]int),
 	}
+}
+
+// CurrentAnimFrame returns the animation tick counter for a slide (raw counter;
+// callers modulo by their own frame count).
+func (e Editor) CurrentAnimFrame(slideIdx int) int {
+	if e.AnimFrames == nil {
+		return 0
+	}
+	return e.AnimFrames[slideIdx]
+}
+
+// AdvanceAnimation steps the current slide's animation to its next frame.
+func (e *Editor) AdvanceAnimation(d *Deck) bool {
+	if d == nil || e.SlideIdx < 0 || e.SlideIdx >= len(d.Slides) {
+		return false
+	}
+	if !SlideHasAnimation(d.Slides[e.SlideIdx]) {
+		return false
+	}
+	if e.AnimFrames == nil {
+		e.AnimFrames = make(map[int]int)
+	}
+	e.AnimFrames[e.SlideIdx]++
+	return true
 }
 
 func (e *Editor) CycleTheme(d *Deck) {
@@ -692,12 +742,12 @@ func GetAllPaletteCommands() []PaletteCommand {
 		{ID: "stats", Title: "Presentation Metrics & Telemetry", Description: "Inspect word count, ~130 WPM pacing, and block distribution", Shortcut: "S", Category: "Tools"},
 		{ID: "theme", Title: "Cycle Color Theme", Description: "Switch between 9 curated themes (Tokyo Night, Dracula, Nord, etc.)", Shortcut: "t", Category: "Tools"},
 		{ID: "notes", Title: "Toggle Speaker Notes Overlay", Description: "Show private speaker notes at bottom of screen", Shortcut: "n", Category: "Tools"},
-		{ID: "zen", Title: "Toggle Distraction-Free Zen Mode", Description: "Hide all status bars and hints for a clean presentation canvas", Shortcut: "z", Category: "Tools"},
+		{ID: "zen", Title: "Toggle Clean Zen Mode", Description: "Hide status bar, shortcut hints, and progress line for a clean presentation canvas", Shortcut: "z", Category: "Tools"},
 		{ID: "line_numbers", Title: "Toggle Code Block Line Numbers", Description: "Show line numbers on code blocks and diffs", Shortcut: "L", Category: "Tools"},
 		{ID: "align", Title: "Cycle Slide Alignment", Description: "Switch text alignment between left, center, and right", Shortcut: "Tab", Category: "Tools"},
 		{ID: "task", Title: "Toggle Interactive Checklist Item", Description: "Flip checklist task item state between [ ] and [x]", Shortcut: "x", Category: "Tools"},
 		{ID: "yank", Title: "Copy Block / Output to Clipboard", Description: "Copy focused text or execution output via ANSI OSC 52", Shortcut: "y", Category: "Tools"},
-		{ID: "open_image", Title: "Open Focused Image in System Viewer", Description: "View referenced presentation image in native desktop image viewer", Shortcut: "p", Category: "Tools"},
+		{ID: "open_image", Title: "Open Focused Image or Link", Description: "Open focused image in viewer, or open its link in browser", Shortcut: "p", Category: "Tools"},
 		{ID: "reload", Title: "Reload Deck File from Disk", Description: "Manually re-read and parse presentation file from disk", Shortcut: "r", Category: "Tools"},
 
 		{ID: "help", Title: "Interactive 5-Page Learning Hub", Description: "Open comprehensive in-app guide and authoring cheat sheet", Shortcut: "?", Category: "Help"},
@@ -1028,21 +1078,7 @@ func (e *Editor) ExecutePaletteCommand(cmdID string, d *Deck) tea.Cmd {
 		return tea.Printf("%s", OSC52Copy(text))
 
 	case "open_image":
-		blk := e.currentBlock(d)
-		if blk != nil && blk.Kind == BlockImage {
-			fullPath, found := ResolveImagePath(blk.Src, d.BaseDir)
-			if found {
-				if err := openFile(fullPath); err == nil {
-					e.Message = "opened " + filepath.Base(fullPath)
-				} else {
-					e.Message = fmt.Sprintf("open error: %v", err)
-				}
-			} else {
-				e.Message = "image not found: " + blk.Src
-			}
-		} else {
-			e.Message = "focused block is not an image"
-		}
+		e.OpenFocusedResource(d)
 		return nil
 
 	case "reload":
@@ -1229,6 +1265,10 @@ func (e *Editor) MoveDown(d *Deck) {
 func (e *Editor) EnterEdit(d *Deck) {
 	blk := e.currentBlock(d)
 	if blk == nil {
+		return
+	}
+	if blk.Kind == BlockAnim {
+		e.Message = "animation block: edit source in deck file"
 		return
 	}
 	e.Mode = ModeEdit
@@ -1601,6 +1641,8 @@ func (e *Editor) RunFocusedCode(d *Deck) tea.Cmd {
 	}
 
 	e.RunningCode = true
+	e.RunningStart = time.Now()
+	e.SpinnerFrame = 0
 	e.ShowRunner = false
 	if lang == "" {
 		lang = "sh"
@@ -1610,7 +1652,27 @@ func (e *Editor) RunFocusedCode(d *Deck) tea.Cmd {
 	if env == nil {
 		env = []string{}
 	}
-	return ExecuteCodeCmd(*targetBlock, 5*time.Second, e.SlideIdx+1, blkIdx+1, env)
+	return ExecuteCodeCmd(*targetBlock, DefaultTimeout, e.SlideIdx+1, blkIdx+1, env)
+}
+
+// AdvanceSpinner moves the live-run loading animation forward one frame.
+func (e *Editor) AdvanceSpinner() {
+	e.SpinnerFrame++
+	if e.SpinnerFrame < 0 {
+		e.SpinnerFrame = 0
+	}
+}
+
+// RunningElapsed reports how long the current code execution has been running.
+func (e *Editor) RunningElapsed() time.Duration {
+	if e.RunningStart.IsZero() {
+		return 0
+	}
+	d := time.Since(e.RunningStart)
+	if d < 0 {
+		return 0
+	}
+	return d
 }
 
 func (e *Editor) ToggleFocusMode(d *Deck) {
@@ -2308,6 +2370,9 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		case "L":
 			e.ShowLineNumbers = !e.ShowLineNumbers
 			return nil
+		case "p":
+			e.OpenFocusedResource(d)
+			return nil
 		}
 		return nil
 	}
@@ -2530,8 +2595,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			e.Message = "notes closed"
 		}
 
-	case "z":
+	case "z", "Z":
 		e.ZenMode = !e.ZenMode
+		if e.ZenMode {
+			e.Message = "clean mode: on (press z to restore footer)"
+		} else {
+			e.Message = "clean mode: off"
+		}
 
 	case "c":
 		e.ShowTimer = !e.ShowTimer
@@ -2571,6 +2641,16 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			e.Message = "line numbers: on"
 		} else {
 			e.Message = "line numbers: off"
+		}
+
+	case "s":
+		if d != nil && e.SlideIdx >= 0 && e.SlideIdx < len(d.Slides) && SlideHasAnimation(d.Slides[e.SlideIdx]) {
+			e.AnimPaused = !e.AnimPaused
+			if e.AnimPaused {
+				e.Message = "animation paused (press s to resume)"
+			} else {
+				e.Message = "animation playing"
+			}
 		}
 
 	case "x":
@@ -2711,19 +2791,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		e.CycleTheme(d)
 
 	case "p":
-		blk := e.currentBlock(d)
-		if blk != nil && blk.Kind == BlockImage {
-			fullPath, found := ResolveImagePath(blk.Src, d.BaseDir)
-			if found {
-				if err := openFile(fullPath); err == nil {
-					e.Message = "opened " + filepath.Base(fullPath)
-				} else {
-					e.Message = fmt.Sprintf("open error: %v", err)
-				}
-			} else {
-				e.Message = "image not found: " + blk.Src
-			}
-		}
+		e.OpenFocusedResource(d)
 
 	case "K":
 		e.ShowTrackModal = !e.ShowTrackModal
@@ -2819,6 +2887,49 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	}
 
 	return nil
+}
+
+// OpenFocusedResource opens the focused image card in the system viewer, or
+// opens the first HTTP(S) link found in the focused block (or current slide).
+func (e *Editor) OpenFocusedResource(d *Deck) {
+	blk := e.currentBlock(d)
+	if blk != nil && blk.Kind == BlockImage {
+		fullPath, found := ResolveImagePath(blk.Src, d.BaseDir)
+		if found {
+			if err := openFile(fullPath); err == nil {
+				e.Message = "opened " + filepath.Base(fullPath)
+			} else {
+				e.Message = fmt.Sprintf("open error: %v", err)
+			}
+		} else {
+			e.Message = "image not found: " + blk.Src
+		}
+		return
+	}
+
+	url := ""
+	if blk != nil {
+		url = firstURLInBlock(*blk)
+	}
+	if url == "" && d != nil && e.SlideIdx >= 0 && e.SlideIdx < len(d.Slides) {
+		for _, b := range d.Slides[e.SlideIdx].Blocks {
+			if u := firstURLInBlock(b); u != "" {
+				url = u
+				break
+			}
+		}
+	}
+	if url == "" {
+		if blk != nil {
+			e.Message = "focused block has no link or image"
+		}
+		return
+	}
+	if err := openFile(url); err == nil {
+		e.Message = "opened " + url
+	} else {
+		e.Message = fmt.Sprintf("open error: %v", err)
+	}
 }
 
 func openFile(path string) error {

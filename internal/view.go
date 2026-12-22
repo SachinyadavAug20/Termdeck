@@ -37,45 +37,116 @@ var (
 
 // --- Inline styling ---
 
-func inlineStyle(text string) string {
-	matches := reCodeSpan.FindAllStringIndex(text, -1)
-	if len(matches) == 0 {
-		result := reBold.ReplaceAllStringFunc(text, func(m string) string {
-			return boldStyle.Render(m[2 : len(m)-2])
-		})
-		return reItalic.ReplaceAllStringFunc(result, func(m string) string {
-			return italicStyle.Render(m[1 : len(m)-1])
-		})
+// terminalHyperlink wraps label in an OSC 8 hyperlink sequence so terminals
+// supporting the spec make it directly clickable.
+func terminalHyperlink(url, label string) string {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return label
 	}
-
-	var b strings.Builder
-	lastIdx := 0
-	styledSpans := make([]string, len(matches))
-
-	for i, m := range matches {
-		b.WriteString(text[lastIdx:m[0]])
-		inner := text[m[0]+1 : m[1]-1]
-		styledSpans[i] = currentTheme.CodeSpanStyle.Render(inner)
-		fmt.Fprintf(&b, "\x00CODE%d\x00", i)
-		lastIdx = m[1]
+	// Strip control characters that could break the OSC sequence.
+	url = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, url)
+	if url == "" {
+		return label
 	}
-	b.WriteString(text[lastIdx:])
-	result := b.String()
+	return "\x1b]8;;" + url + "\x07" + label + "\x1b]8;;\x07"
+}
 
-	result = reBold.ReplaceAllStringFunc(result, func(m string) string {
+func linkLabelStyle() lipgloss.Style {
+	accent := currentTheme.Accent
+	if accent == "" {
+		accent = "6"
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(accent)).Bold(true).Underline(true)
+}
+
+func renderLink(url, label string) string {
+	url = strings.TrimSpace(url)
+	label = strings.TrimSpace(label)
+	if label == "" {
+		label = url
+	}
+	return terminalHyperlink(url, linkLabelStyle().Render(label))
+}
+
+// applyBoldItalic applies bold and italic markdown styles to plain segments.
+func applyBoldItalic(text string) string {
+	result := reBold.ReplaceAllStringFunc(text, func(m string) string {
 		return boldStyle.Render(m[2 : len(m)-2])
 	})
-
-	result = reItalic.ReplaceAllStringFunc(result, func(m string) string {
+	return reItalic.ReplaceAllStringFunc(result, func(m string) string {
 		return italicStyle.Render(m[1 : len(m)-1])
 	})
+}
 
-	for i, styled := range styledSpans {
-		ph := fmt.Sprintf("\x00CODE%d\x00", i)
-		result = strings.Replace(result, ph, styled, 1)
+func trimTrailingURLPunct(u string) string {
+	return strings.TrimRight(u, ".,;:!?")
+}
+
+func inlineStyle(text string) string {
+	// 1. Extract code spans first so their contents are never treated as links/markup.
+	matches := reCodeSpan.FindAllStringIndex(text, -1)
+	styledSpans := make([]string, len(matches))
+	work := text
+	if len(matches) > 0 {
+		var cb strings.Builder
+		lastIdx := 0
+		for i, m := range matches {
+			cb.WriteString(text[lastIdx:m[0]])
+			inner := text[m[0]+1 : m[1]-1]
+			styledSpans[i] = currentTheme.CodeSpanStyle.Render(inner)
+			fmt.Fprintf(&cb, "\x00CODE%d\x00", i)
+			lastIdx = m[1]
+		}
+		cb.WriteString(text[lastIdx:])
+		work = cb.String()
 	}
 
-	return result
+	// 2. Replace markdown links and bare URLs with placeholders so bold/italic
+	// regexes cannot mangle the OSC 8 escape sequences.
+	var linkSpans []string
+	linkPlaceholder := func(url, label string) string {
+		idx := len(linkSpans)
+		if label == "" {
+			label = url
+		}
+		// Allow inline code placeholders inside the label.
+		linkSpans = append(linkSpans, renderLink(url, applyBoldItalic(label)))
+		return fmt.Sprintf("\x00LINK%d\x00", idx)
+	}
+
+	work = reInlineLink.ReplaceAllStringFunc(work, func(m string) string {
+		sub := reInlineLink.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		return linkPlaceholder(sub[2], sub[1])
+	})
+	work = reBareURL.ReplaceAllStringFunc(work, func(m string) string {
+		url := trimTrailingURLPunct(m)
+		trailing := m[len(url):]
+		return linkPlaceholder(url, "") + trailing
+	})
+
+	// 3. Apply emphasis to remaining text.
+	work = applyBoldItalic(work)
+
+	// 4. Restore link placeholders, then code placeholders.
+	for i, styled := range linkSpans {
+		ph := fmt.Sprintf("\x00LINK%d\x00", i)
+		work = strings.Replace(work, ph, styled, 1)
+	}
+	for i, styled := range styledSpans {
+		ph := fmt.Sprintf("\x00CODE%d\x00", i)
+		work = strings.Replace(work, ph, styled, 1)
+	}
+
+	return work
 }
 
 // --- Heading rendering ---
@@ -305,6 +376,10 @@ func renderImageCard(src string, baseDir string, maxW int) string {
 // --- Block rendering ---
 
 func renderBlock(blk Block, w int, maxBlockH int, baseDir string, isCursor bool, isEditing bool, editDraft string, cursorCol int, showLineNumbers bool) string {
+	return renderBlockFrame(blk, w, maxBlockH, baseDir, isCursor, isEditing, editDraft, cursorCol, showLineNumbers, 0)
+}
+
+func renderBlockFrame(blk Block, w int, maxBlockH int, baseDir string, isCursor bool, isEditing bool, editDraft string, cursorCol int, showLineNumbers bool, animFrame int) string {
 	var b strings.Builder
 
 	cursorMark := "  "
@@ -578,7 +653,7 @@ func renderBlock(blk Block, w int, maxBlockH int, baseDir string, isCursor bool,
 		if isEditing {
 			b.WriteString(editStyle.Width(w - 4).Render(editDraft))
 		} else {
-			rendered := renderColumns(blk.Columns, w-4, maxBlockH, baseDir, isCursor, cursorCol, showLineNumbers)
+			rendered := renderColumns(blk.Columns, w-4, maxBlockH, baseDir, isCursor, cursorCol, showLineNumbers, animFrame)
 			lines := strings.Split(rendered, "\n")
 			for idx, l := range lines {
 				if idx > 0 {
@@ -591,12 +666,87 @@ func renderBlock(blk Block, w int, maxBlockH int, baseDir string, isCursor bool,
 				}
 			}
 		}
+
+	case BlockAnim:
+		frames := blk.Frames
+		if len(frames) == 0 && len(blk.Lines) > 0 {
+			frames = [][]string{blk.Lines}
+		}
+		if len(frames) == 0 {
+			return ""
+		}
+		frameIdx := animFrame % len(frames)
+		if frameIdx < 0 {
+			frameIdx = 0
+		}
+		frame := frames[frameIdx]
+
+		// Use the widest line and tallest frame across all frames so the box
+		// never resizes or shifts while animating.
+		maxLines := 0
+		maxLineLen := 0
+		for _, f := range frames {
+			if len(f) > maxLines {
+				maxLines = len(f)
+			}
+			for _, l := range f {
+				if n := len([]rune(l)); n > maxLineLen {
+					maxLineLen = n
+				}
+			}
+		}
+		maxBoxW := w - 2
+		if maxBoxW < 16 {
+			maxBoxW = 16
+		}
+		boxW := maxLineLen + 4
+		if boxW < 30 {
+			boxW = 30
+		}
+		if boxW > maxBoxW {
+			boxW = maxBoxW
+		}
+
+		padded := make([]string, maxLines)
+		for i := 0; i < maxLines; i++ {
+			if i < len(frame) {
+				padded[i] = frame[i]
+			}
+		}
+		box := codeBlockStyle.Width(boxW).Render(strings.Join(padded, "\n"))
+
+		speed := blk.AnimSpeedMs
+		if speed <= 0 {
+			speed = 800
+		}
+		speedLabel := fmt.Sprintf("%dms", speed)
+		if speed >= 1000 {
+			secs := fmt.Sprintf("%.2f", float64(speed)/1000.0)
+			secs = strings.TrimRight(strings.TrimRight(secs, "0"), ".")
+			speedLabel = secs + "s"
+		}
+		pauseHint := ""
+		if len(frames) > 1 {
+			pauseHint = " · s pause"
+		}
+		header := dimStyle.Render(fmt.Sprintf("▶ %d/%d · %s%s", frameIdx+1, len(frames), speedLabel, pauseHint))
+
+		lines := strings.Split(box, "\n")
+		b.WriteString(header)
+		for idx, l := range lines {
+			b.WriteString("\n")
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
 	}
 
 	return b.String()
 }
 
-func renderColumns(cols [][]Block, w int, maxBlockH int, baseDir string, isCursor bool, cursorCol int, showLineNumbers bool) string {
+func renderColumns(cols [][]Block, w int, maxBlockH int, baseDir string, isCursor bool, cursorCol int, showLineNumbers bool, animFrame int) string {
 	numCols := len(cols)
 	if numCols == 0 {
 		return ""
@@ -625,7 +775,7 @@ func renderColumns(cols [][]Block, w int, maxBlockH int, baseDir string, isCurso
 				if j > 0 {
 					stackBuilder.WriteString("\n")
 				}
-				rendered := renderBlock(blk, w-4, maxBlockH, baseDir, false, false, "", 0, showLineNumbers)
+				rendered := renderBlockFrame(blk, w-4, maxBlockH, baseDir, false, false, "", 0, showLineNumbers, animFrame)
 				lines := strings.Split(rendered, "\n")
 				for lineIdx, line := range lines {
 					if lineIdx > 0 {
@@ -645,7 +795,7 @@ func renderColumns(cols [][]Block, w int, maxBlockH int, baseDir string, isCurso
 			if j > 0 {
 				colBuilder.WriteString("\n")
 			}
-			rendered := renderBlock(blk, colW, maxBlockH, baseDir, false, false, "", 0, showLineNumbers)
+			rendered := renderBlockFrame(blk, colW, maxBlockH, baseDir, false, false, "", 0, showLineNumbers, animFrame)
 			lines := strings.Split(rendered, "\n")
 			for lineIdx, line := range lines {
 				if lineIdx > 0 {
@@ -898,6 +1048,7 @@ func renderSlide(slide Slide, w, h int, baseDir string, e Editor) string {
 		maxBlockH = 8
 	}
 	visibleIndices := slide.VisibleBlockIndices()
+	animFrame := e.CurrentAnimFrame(e.SlideIdx)
 	for _, idx := range visibleIndices {
 		blk := slide.Blocks[idx]
 		isCursor := idx == e.BlockIdx
@@ -906,12 +1057,12 @@ func renderSlide(slide Slide, w, h int, baseDir string, e Editor) string {
 		if isEditing {
 			editDraft = e.Draft
 		}
-		rendered := renderBlock(blk, w, maxBlockH, baseDir, isCursor, isEditing, editDraft, e.CursorCol, e.ShowLineNumbers)
+		rendered := renderBlockFrame(blk, w, maxBlockH, baseDir, isCursor, isEditing, editDraft, e.CursorCol, e.ShowLineNumbers, animFrame)
 		if rendered != "" {
 			lines = append(lines, rendered)
 		}
 		if isCursor && e.RunningCode {
-			lines = append(lines, renderRunningBanner(blk.Lang, w))
+			lines = append(lines, renderRunningCard(blk.Lang, w, e.SpinnerFrame, e.RunningElapsed()))
 		}
 	}
 	if e.ShowRunner && e.RunnerResult != nil && !e.FocusMode {
@@ -999,16 +1150,95 @@ func renderLoopCard(lcfg *LoopConfig, pass int, maxPasses int, w int) string {
 		Render(cardContent)
 }
 
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func spinnerGlyph(frame int) string {
+	n := len(spinnerFrames)
+	if n == 0 {
+		return "*"
+	}
+	if frame < 0 {
+		frame = 0
+	}
+	return spinnerFrames[frame%n]
+}
+
+func formatRunElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := d.Seconds()
+	if secs < 60 {
+		return fmt.Sprintf("%.1fs", secs)
+	}
+	mins := int(secs) / 60
+	rem := int(secs) % 60
+	return fmt.Sprintf("%dm%02ds", mins, rem)
+}
+
+// renderRunningBanner preserves the simple banner API for tests and callers
+// that only need a static frame.
 func renderRunningBanner(lang string, w int) string {
+	return renderRunningCard(lang, w, 0, 0)
+}
+
+// renderRunningCard draws a subtle animated loading card while a command runs
+// in the background: a spinner, moving activity bar, elapsed time, and hint.
+func renderRunningCard(lang string, w, frame int, elapsed time.Duration) string {
 	if lang == "" {
 		lang = "code"
 	}
-	txt := fmt.Sprintf("⚡ Executing [%s] snippet live in background...", lang)
+	if w < 44 {
+		w = 44
+	}
+	cardW := w - 2
+	if cardW > 74 {
+		cardW = 74
+	}
+	if cardW < 40 {
+		cardW = 40
+	}
+
+	spin := spinnerGlyph(frame)
+	color := currentTheme.Accent
+	elapsedStr := formatRunElapsed(elapsed)
+	spinner := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(spin)
+	header := fmt.Sprintf("%s  Running %s  ·  %s", spinner, lang, elapsedStr)
+
+	barW := cardW - 12
+	if barW > 42 {
+		barW = 42
+	}
+	if barW < 18 {
+		barW = 18
+	}
+	span := 4
+	if span > barW-2 {
+		span = barW - 2
+	}
+	cycle := barW - span
+	if cycle < 1 {
+		cycle = 1
+	}
+	period := cycle * 2
+	pos := frame % period
+	if pos < 0 {
+		pos = -pos
+	}
+	if pos > cycle {
+		pos = period - pos
+	}
+	highlight := lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(strings.Repeat("█", span))
+	bar := dimStyle.Render(strings.Repeat("░", pos)) + highlight + dimStyle.Render(strings.Repeat("░", barW-pos-span))
+
+	hint := dimStyle.Render("Output will appear automatically when the command exits.")
+	content := header + "\n\n  " + bar + "\n\n" + hint
 	return lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color(currentTheme.Accent)).
-		Padding(0, 1).
-		Render("  " + txt)
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(color)).
+		Padding(0, 2).
+		Width(cardW).
+		Render(content)
 }
 
 func renderRunnerCard(res *ExecResult, w int) string {
@@ -1033,22 +1263,18 @@ func renderRunnerCard(res *ExecResult, w int) string {
 	if res.ExitCode == 0 && res.Error == "" {
 		badge = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#000000")).
-			Background(lipgloss.Color(currentTheme.Success)).
-			Padding(0, 1).
-			Render(fmt.Sprintf("✔ EXIT 0 · %v · %s", res.Duration.Round(time.Millisecond), lang))
+			Foreground(lipgloss.Color(currentTheme.Success)).
+			Render(fmt.Sprintf("EXIT 0 · %v · %s", res.Duration.Round(time.Millisecond), lang))
 		borderCol = currentTheme.Success
 	} else {
 		badge = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("#FFFFFF")).
-			Background(lipgloss.Color(currentTheme.Laser)).
-			Padding(0, 1).
-			Render(fmt.Sprintf("✖ EXIT %d · %v · %s", res.ExitCode, res.Duration.Round(time.Millisecond), lang))
+			Foreground(lipgloss.Color(currentTheme.Laser)).
+			Render(fmt.Sprintf("EXIT %d · %v · %s", res.ExitCode, res.Duration.Round(time.Millisecond), lang))
 		borderCol = currentTheme.Laser
 	}
 
-	header := fmt.Sprintf("⚡ Live Terminal Runner  %s", badge)
+	header := fmt.Sprintf("Command Output  %s", badge)
 
 	var sb strings.Builder
 	sb.WriteString(header + "\n\n")
@@ -1155,7 +1381,7 @@ func renderFocusMode(d Deck, e Editor, w, h int) string {
 	sb.WriteString(title + "  ·  " + meta + "\n")
 	sb.WriteString(currentTheme.TableBorderStyle.Render(strings.Repeat("─", boxW-4)) + "\n\n")
 
-	renderedBlock := renderBlock(blk, boxW-4, boxH, d.BaseDir, false, false, "", 0, true)
+	renderedBlock := renderBlockFrame(blk, boxW-4, boxH, d.BaseDir, false, false, "", 0, true, e.CurrentAnimFrame(e.SlideIdx))
 	blockLines := strings.Split(renderedBlock, "\n")
 
 	startLine := e.FocusScroll
@@ -1188,7 +1414,7 @@ func renderFocusMode(d Deck, e Editor, w, h int) string {
 	}
 
 	if e.RunningCode {
-		sb.WriteString("\n" + renderRunningBanner(blk.Lang, boxW-4) + "\n")
+		sb.WriteString("\n" + renderRunningCard(blk.Lang, boxW-4, e.SpinnerFrame, e.RunningElapsed()) + "\n")
 	} else if e.ShowRunner && e.RunnerResult != nil {
 		sb.WriteString("\n" + renderRunnerCard(e.RunnerResult, boxW-4) + "\n")
 	}
@@ -1277,7 +1503,7 @@ func renderHelpModal(args ...int) string {
 
 		sb.WriteString("\n" + currentTheme.HelpHeaderStyle.Render("  PRESENTATION") + "\n")
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("t, T, ctrl+t, f2"), currentTheme.HelpDescStyle.Render(fmt.Sprintf("Cycle color theme (%s)", currentTheme.Name))))
-		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("z"), currentTheme.HelpDescStyle.Render("Toggle distraction-free zen mode")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("z"), currentTheme.HelpDescStyle.Render("Toggle clean Zen mode (hide all footer chrome)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("b / B"), currentTheme.HelpDescStyle.Render("Blank presentation screen")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("y / Y"), currentTheme.HelpDescStyle.Render("Copy block to clipboard (OSC 52)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("c / C"), currentTheme.HelpDescStyle.Render("Toggle presentation timer / Reset timer")))
@@ -1346,11 +1572,12 @@ func renderHelpModal(args ...int) string {
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("g / G"), currentTheme.HelpDescStyle.Render("First slide (resets loops to pass 0) / Last slide")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("b / B"), currentTheme.HelpDescStyle.Render("Blank screen (presentation blackout to focus on speaker)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("c / C"), currentTheme.HelpDescStyle.Render("Toggle presentation talk timer / Reset timer to 00:00")))
-		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("z"), currentTheme.HelpDescStyle.Render("Toggle distraction-free zen mode (hides all status bars)")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("z"), currentTheme.HelpDescStyle.Render("Toggle clean Zen mode (hides status bar, hints, and progress line)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render(": / ctrl+p"), currentTheme.HelpDescStyle.Render("Searchable Command Palette: filter & execute any action")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("Tab / ctrl+a"), currentTheme.HelpDescStyle.Render("Cycle text alignment (left → center → right, auto-saves)")))
 		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("L"), currentTheme.HelpDescStyle.Render("Toggle code block line numbers on / off")))
-		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("p"), currentTheme.HelpDescStyle.Render("Open focused image presentation card in system viewer")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("p"), currentTheme.HelpDescStyle.Render("Open focused link in browser / image in system viewer")))
+		sb.WriteString(fmt.Sprintf("  %-22s %s\n", currentTheme.HelpKeyStyle.Render("s"), currentTheme.HelpDescStyle.Render("Pause / resume animation frames on the current slide")))
 
 	case 1:
 		sb.WriteString(currentTheme.HelpHeaderStyle.Render("  DIRECTED GRAPH (DAG) & NON-LINEAR PRESENTATION") + "\n")
@@ -3001,7 +3228,10 @@ func View(d Deck, e Editor, width, height int) string {
 
 	bodyHeight := height - 3
 	if e.ZenMode {
-		bodyHeight = height - 2
+		bodyHeight = height
+		if e.CountdownActive && e.CountdownDuration > 0 {
+			bodyHeight--
+		}
 	}
 	if notesHeight > 0 {
 		bodyHeight -= notesHeight
@@ -3047,11 +3277,6 @@ func View(d Deck, e Editor, width, height int) string {
 		canvasW = 32
 	}
 
-	content := ""
-	if e.SlideIdx < len(d.Slides) {
-		content = renderSlide(d.Slides[e.SlideIdx], canvasW, bodyHeight, baseDir, e)
-	}
-
 	var hAlign lipgloss.Position
 	padLeft := 0
 	padRight := 0
@@ -3059,20 +3284,30 @@ func View(d Deck, e Editor, width, height int) string {
 	switch align {
 	case AlignLeft:
 		hAlign = lipgloss.Left
-		if canvasW < 70 {
+		if width < 70 {
 			padLeft = 2
 		} else {
 			padLeft = 4
 		}
 	case AlignRight:
 		hAlign = lipgloss.Right
-		if canvasW < 70 {
+		if width < 70 {
 			padRight = 2
 		} else {
 			padRight = 4
 		}
 	default:
 		hAlign = lipgloss.Center
+	}
+
+	contentW := canvasW - padLeft - padRight
+	if contentW < 32 {
+		contentW = 32
+	}
+
+	content := ""
+	if e.SlideIdx < len(d.Slides) {
+		content = renderSlide(d.Slides[e.SlideIdx], contentW, bodyHeight, baseDir, e)
 	}
 
 	contentHeight := lipgloss.Height(content)
@@ -3106,19 +3341,6 @@ func View(d Deck, e Editor, width, height int) string {
 	totalSlides := len(d.Slides)
 	progressLine := renderProgressLine(curSlide, totalSlides, width)
 
-	// In Zen mode with --timer, show the countdown in the bottom-right corner
-	// alongside the subtle bottom progress hairline.
-	if e.ZenMode && e.CountdownActive && e.CountdownDuration > 0 {
-		tt, tc := countdownDisplay(e)
-		tw := lipgloss.Width(tt)
-		hairlineW := width - tw - 4
-		if hairlineW < 10 {
-			hairlineW = 10
-		}
-		hairline := renderProgressLine(curSlide, totalSlides, hairlineW)
-		progressLine = hairline + "  " + lipgloss.NewStyle().Foreground(lipgloss.Color(tc)).Render(tt)
-	}
-
 	var sb strings.Builder
 	sb.WriteString(body)
 	if notesOverlay != "" {
@@ -3128,9 +3350,20 @@ func View(d Deck, e Editor, width, height int) string {
 	if !e.ZenMode {
 		sb.WriteString("\n")
 		sb.WriteString(status)
+		sb.WriteString("\n")
+		sb.WriteString(progressLine)
+	} else if e.CountdownActive && e.CountdownDuration > 0 {
+		// In clean Zen mode, keep only the countdown as a minimal bottom-right line.
+		tt, tc := countdownDisplay(e)
+		styledCountdown := lipgloss.NewStyle().Foreground(lipgloss.Color(tc)).Render(tt)
+		pad := width - lipgloss.Width(tt) - 2
+		if pad < 0 {
+			pad = 0
+		}
+		sb.WriteString("\n")
+		sb.WriteString(strings.Repeat(" ", pad))
+		sb.WriteString(styledCountdown)
 	}
-	sb.WriteString("\n")
-	sb.WriteString(progressLine)
 
 	return sb.String()
 }
@@ -3219,7 +3452,7 @@ func navStatus(d Deck, e Editor, w int) string {
 		left += fmt.Sprintf("  ·  [▶ auto: %ds (%ds)]", e.AutoplayInterval, e.AutoplayCountdown)
 	}
 	if e.RunningCode {
-		left += "  ·  [⚡ running code...]"
+		left += fmt.Sprintf("  ·  [%s running code %s...]", spinnerGlyph(e.SpinnerFrame), formatRunElapsed(e.RunningElapsed()))
 	}
 	if e.ShowRunner && e.RunnerResult != nil {
 		left += fmt.Sprintf("  ·  [run: exit %d]", e.RunnerResult.ExitCode)
@@ -3279,7 +3512,7 @@ func navStatus(d Deck, e Editor, w int) string {
 	if e.Message != "" {
 		left += "  ·  " + e.Message
 	}
-	right := "? help · / jump · M map · K track · P route · H history · : menu · J fork · W waypoint · V radar · U fork · [ / ] hop · o grid · f focus · X run · y yank · E export · S stats · A auto · b blank · c timer · r reload · L lines · z zen · x task · tab align · t theme · n notes · i edit · ^n add · ^d del · ^s save · u undo · q quit"
+	right := "? help · / jump · M map · K track · P route · H history · : menu · J fork · W waypoint · V radar · U fork · [ / ] hop · o grid · f focus · X run · y yank · E export · S stats · A auto · b blank · c timer · r reload · L lines · z zen · x task · tab align · t theme · n notes · i edit · ^n add · ^d del · ^s save · u undo · z clean · q quit"
 	status := dimStyle.Render(left) + countdownSegment + dimStyle.Render("  ·  "+right)
 	return lipgloss.NewStyle().Width(w).Render(status)
 }

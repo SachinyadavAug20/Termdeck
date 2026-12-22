@@ -3,6 +3,7 @@ package internal
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseDeck(t *testing.T) {
@@ -1294,6 +1295,77 @@ Write a failing test.
 	infReparsed := ParseDeck(infSerialized)
 	if infReparsed.Slides[1].Loop == nil || infReparsed.Slides[1].Loop.MaxPasses != 0 {
 		t.Errorf("expected reparsed loop MaxPasses == 0, got: %+v", infReparsed.Slides[1].Loop)
+	}
+}
+
+func TestParseAnimBlockAndLinkHelpers(t *testing.T) {
+	src := `# Animated
+
+::anim lang=text speed=650ms
+frame one
+line two
+::frame
+frame two
+::endanim
+
+See [PR #802](https://github.com/meshery/meshsync/pull/802).
+`
+	d := ParseDeck(src)
+	if len(d.Slides) != 1 {
+		t.Fatalf("expected 1 slide, got %d", len(d.Slides))
+	}
+	slide := d.Slides[0]
+	if len(slide.Blocks) < 2 {
+		t.Fatalf("expected heading, anim and paragraph blocks, got %d", len(slide.Blocks))
+	}
+	anim := slide.Blocks[1]
+	if anim.Kind != BlockAnim {
+		t.Fatalf("expected BlockAnim, got %v", anim.Kind)
+	}
+	if anim.Lang != "text" || anim.AnimSpeedMs != 650 {
+		t.Errorf("unexpected attrs: lang=%q speed=%d", anim.Lang, anim.AnimSpeedMs)
+	}
+	if len(anim.Frames) != 2 {
+		t.Fatalf("expected 2 frames, got %d", len(anim.Frames))
+	}
+	if strings.Join(anim.Frames[0], "|") != "frame one|line two" {
+		t.Errorf("unexpected frame 0: %#v", anim.Frames[0])
+	}
+	if strings.Join(anim.Frames[1], "|") != "frame two" {
+		t.Errorf("unexpected frame 1: %#v", anim.Frames[1])
+	}
+	if !SlideHasAnimation(slide) || !DeckHasAnimations(d) {
+		t.Errorf("expected animation detection to succeed")
+	}
+	if got := SlideAnimationInterval(slide); got != 650*time.Millisecond {
+		t.Errorf("expected 650ms interval, got %v", got)
+	}
+
+	serialized := SerializeBlock(anim)
+	if !strings.Contains(serialized, "::frame") || !strings.Contains(serialized, "::endanim") {
+		t.Errorf("expected serialized anim directives, got:\n%s", serialized)
+	}
+	reparsed := ParseDeck("# Again\n\n" + serialized)
+	if len(reparsed.Slides) != 1 || len(reparsed.Slides[0].Blocks) != 2 {
+		t.Fatalf("expected reparsed heading + anim block, got %+v", reparsed.Slides)
+	}
+	ra := reparsed.Slides[0].Blocks[1]
+	if ra.Kind != BlockAnim || len(ra.Frames) != 2 || ra.AnimSpeedMs != 650 {
+		t.Errorf("anim round-trip failed: %+v", ra)
+	}
+
+	label, url, ok := InlineMarkdownLink("See [PR #802](https://github.com/meshery/meshsync/pull/802).")
+	if !ok || label != "PR #802" || url != "https://github.com/meshery/meshsync/pull/802" {
+		t.Errorf("unexpected markdown link parse: label=%q url=%q ok=%v", label, url, ok)
+	}
+	if got := ExtractFirstURL("See [PR](https://example.com/pr)."); got != "https://example.com/pr" {
+		t.Errorf("expected markdown URL, got %q", got)
+	}
+	if got := ExtractFirstURL("Bare https://example.com/docs."); got != "https://example.com/docs" {
+		t.Errorf("expected trimmed bare URL, got %q", got)
+	}
+	if !BlockHasURL(Block{Kind: BlockParagraph, Text: "See [PR](https://example.com/pr)"}) {
+		t.Errorf("expected BlockHasURL to detect link")
 	}
 }
 

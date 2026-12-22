@@ -38,7 +38,7 @@ type ExecFinishedMsg struct {
 const (
 	MaxOutputBytes     = 16 * 1024 // 16 KB max stdout/stderr capture
 	MaxOutputLines     = 300       // 300 lines max
-	DefaultTimeout     = 5 * time.Second
+	DefaultTimeout     = 30 * time.Second
 	DefaultAutoplaySec = 5
 )
 
@@ -413,7 +413,7 @@ func ExecuteBlock(blk Block, timeout time.Duration, env []string) ExecResult {
 	}
 
 	if timeout <= 0 {
-		timeout = 5 * time.Second
+		timeout = DefaultTimeout
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

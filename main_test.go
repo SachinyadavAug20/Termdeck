@@ -341,14 +341,103 @@ func TestModelAutoplay(t *testing.T) {
 	}
 }
 
+func TestModelAnimationTick(t *testing.T) {
+	d := internal.ParseDeck("# Anim\n\n::anim speed=500ms\na\n::frame\nb\n::endanim\n")
+	ed := internal.NewEditor("")
+	m := model{deck: d, editor: ed}
+
+	if cmd := m.Init(); cmd == nil {
+		t.Fatalf("expected Init to return an animation start cmd")
+	}
+	updated, cmd := m.Update(animStartMsg{})
+	nm := updated.(model)
+	if !nm.animTicking || cmd == nil {
+		t.Fatalf("expected animation ticker to start, ticking=%v cmd=%v", nm.animTicking, cmd)
+	}
+
+	updated, cmd = nm.Update(internal.AnimTickMsg(time.Now()))
+	nm = updated.(model)
+	if cmd == nil {
+		t.Errorf("expected next animation tick cmd")
+	}
+	if got := nm.editor.CurrentAnimFrame(0); got != 1 {
+		t.Errorf("expected animation frame counter 1, got %d", got)
+	}
+
+	// Pause with 's': next tick should not advance and should stop the chain.
+	pauseKey := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}}
+	updated, _ = nm.Update(pauseKey)
+	nm = updated.(model)
+	if !nm.editor.AnimPaused {
+		t.Errorf("expected AnimPaused true after pressing s")
+	}
+	updated, cmd = nm.Update(internal.AnimTickMsg(time.Now()))
+	nm = updated.(model)
+	if cmd != nil {
+		t.Errorf("expected nil cmd while paused, got %v", cmd)
+	}
+	if got := nm.editor.CurrentAnimFrame(0); got != 1 {
+		t.Errorf("expected paused animation not to advance, got %d", got)
+	}
+
+	// Resume with 's': key handler restarts the ticker.
+	updated, cmd = nm.Update(pauseKey)
+	nm = updated.(model)
+	if nm.editor.AnimPaused {
+		t.Errorf("expected AnimPaused false after resuming")
+	}
+	if cmd == nil || !nm.animTicking {
+		t.Errorf("expected ticker restart after resume, ticking=%v cmd=%v", nm.animTicking, cmd)
+	}
+}
+
+func TestModelSpinnerTick(t *testing.T) {
+	d := internal.ParseDeck("# Slide\n\n```sh\necho hi\n```\n")
+	ed := internal.NewEditor("")
+	m := model{deck: d, editor: ed}
+
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'X'}}
+	updated, cmd := m.Update(key)
+	nm := updated.(model)
+	if !nm.editor.RunningCode {
+		t.Fatalf("expected RunningCode true after pressing X")
+	}
+	if !nm.spinnerTicking {
+		t.Fatalf("expected spinner ticker to start when code begins running")
+	}
+	if cmd == nil {
+		t.Fatalf("expected execution/test batch command")
+	}
+	if nm.editor.RunningStart.IsZero() {
+		t.Errorf("expected RunningStart to be recorded")
+	}
+
+	updated, cmd = nm.Update(internal.SpinnerTickMsg(time.Now()))
+	nm = updated.(model)
+	if cmd == nil {
+		t.Errorf("expected next spinner tick while running")
+	}
+	if nm.editor.SpinnerFrame != 1 {
+		t.Errorf("expected SpinnerFrame 1, got %d", nm.editor.SpinnerFrame)
+	}
+
+	nm.editor.RunningCode = false
+	updated, cmd = nm.Update(internal.SpinnerTickMsg(time.Now()))
+	nm = updated.(model)
+	if cmd != nil || nm.spinnerTicking {
+		t.Errorf("expected spinner ticker to stop after run completes, cmd=%v ticking=%v", cmd, nm.spinnerTicking)
+	}
+}
+
 func TestModelExecFinishedMsg(t *testing.T) {
 	d := internal.ParseDeck("# Slide 1\n```sh\necho 'hello'\n```\n")
 	ed := internal.NewEditor("test.deck.md")
 	ed.RunningCode = true
 
 	m := model{
-		deck:   d,
-		editor: ed,
+		deck:           d,
+		editor:         ed,
+		spinnerTicking: true,
 	}
 
 	execMsg := internal.ExecFinishedMsg{
@@ -370,6 +459,9 @@ func TestModelExecFinishedMsg(t *testing.T) {
 	}
 	if !newM.editor.ShowRunner {
 		t.Errorf("expected ShowRunner true")
+	}
+	if newM.spinnerTicking {
+		t.Errorf("expected spinnerTicking false after execution completes")
 	}
 	if newM.editor.RunnerResult == nil || newM.editor.RunnerResult.ExitCode != 0 {
 		t.Errorf("unexpected runner result: %+v", newM.editor.RunnerResult)

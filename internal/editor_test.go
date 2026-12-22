@@ -829,6 +829,9 @@ func TestEditorZenMode(t *testing.T) {
 	if !ed.ZenMode {
 		t.Errorf("expected ZenMode true after pressing 'z'")
 	}
+	if !strings.Contains(ed.Message, "clean mode") {
+		t.Errorf("expected clean mode message, got %q", ed.Message)
+	}
 
 	sendTestKey(&ed, &d, "z")
 	if ed.ZenMode {
@@ -1936,6 +1939,33 @@ title: Tracks Test
 	sendTestKey(&ed, &d, "[")
 	if ed.SlideIdx != 1 {
 		t.Errorf("expected SlideIdx 1 after '[', got %d", ed.SlideIdx)
+	}
+}
+
+func TestRunFocusedCodeSetsLoaderState(t *testing.T) {
+	d := ParseDeck("# Slide\n\n```sh\necho hi\n```\n")
+	ed := NewEditor("test.deck.md")
+	ed.SpinnerFrame = 4
+
+	cmd := ed.RunFocusedCode(&d)
+	if cmd == nil {
+		t.Fatalf("expected non-nil run command")
+	}
+	if !ed.RunningCode {
+		t.Fatalf("expected RunningCode true")
+	}
+	if ed.RunningStart.IsZero() {
+		t.Errorf("expected RunningStart to be recorded")
+	}
+	if ed.SpinnerFrame != 0 {
+		t.Errorf("expected SpinnerFrame reset to 0, got %d", ed.SpinnerFrame)
+	}
+	ed.AdvanceSpinner()
+	if ed.SpinnerFrame != 1 {
+		t.Errorf("expected SpinnerFrame 1 after advance, got %d", ed.SpinnerFrame)
+	}
+	if ed.RunningElapsed() < 0 {
+		t.Errorf("expected non-negative elapsed time")
 	}
 }
 

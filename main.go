@@ -15,12 +15,33 @@ import (
 const version = "0.7.0"
 
 type model struct {
-	deck        internal.Deck
-	editor      internal.Editor
-	width       int
-	height      int
-	resized     bool
-	lastModTime time.Time
+	deck           internal.Deck
+	editor         internal.Editor
+	width          int
+	height         int
+	resized        bool
+	lastModTime    time.Time
+	animTicking    bool
+	spinnerTicking bool
+}
+
+type animStartMsg struct{}
+
+func (m model) shouldAnimate() bool {
+	if m.editor.AnimPaused || m.editor.Mode == internal.ModeEdit {
+		return false
+	}
+	if m.editor.SlideIdx < 0 || m.editor.SlideIdx >= len(m.deck.Slides) {
+		return false
+	}
+	return internal.SlideHasAnimation(m.deck.Slides[m.editor.SlideIdx])
+}
+
+func (m model) animationInterval() time.Duration {
+	if m.editor.SlideIdx >= 0 && m.editor.SlideIdx < len(m.deck.Slides) {
+		return internal.SlideAnimationInterval(m.deck.Slides[m.editor.SlideIdx])
+	}
+	return 800 * time.Millisecond
 }
 
 func (m model) Init() tea.Cmd {
@@ -31,10 +52,18 @@ func (m model) Init() tea.Cmd {
 	if m.editor.ShowTimer || m.editor.Autoplay || m.editor.CountdownActive {
 		cmds = append(cmds, internal.TickCmd())
 	}
-	if len(cmds) > 0 {
-		return tea.Batch(cmds...)
+	if m.shouldAnimate() {
+		// Defer starting the tick chain to Update so Init stays pure and both
+		// startup and key-triggered starts cannot create duplicate tickers.
+		cmds = append(cmds, func() tea.Msg { return animStartMsg{} })
 	}
-	return nil
+	if len(cmds) == 0 {
+		return nil
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -47,14 +76,56 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.ClearScreen
 		}
 
+	case animStartMsg:
+		if m.shouldAnimate() && !m.animTicking {
+			m.animTicking = true
+			return m, internal.AnimTickCmd(m.animationInterval())
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		cmd := m.editor.HandleKey(msg, &m.deck)
+		var cmds []tea.Cmd
 		if cmd != nil {
-			return m, cmd
+			cmds = append(cmds, cmd)
 		}
+		if m.editor.RunningCode && !m.spinnerTicking {
+			m.spinnerTicking = true
+			cmds = append(cmds, internal.SpinnerTickCmd())
+		}
+		if m.shouldAnimate() && !m.animTicking {
+			m.animTicking = true
+			cmds = append(cmds, internal.AnimTickCmd(m.animationInterval()))
+		}
+		if len(cmds) == 0 {
+			return m, nil
+		}
+		if len(cmds) == 1 {
+			return m, cmds[0]
+		}
+		return m, tea.Batch(cmds...)
+
+	case internal.AnimTickMsg:
+		if !m.shouldAnimate() {
+			m.animTicking = false
+			return m, nil
+		}
+		m.editor.AdvanceAnimation(&m.deck)
+		m.animTicking = true
+		return m, internal.AnimTickCmd(m.animationInterval())
+
+	case internal.SpinnerTickMsg:
+		if !m.editor.RunningCode {
+			m.spinnerTicking = false
+			return m, nil
+		}
+		m.editor.AdvanceSpinner()
+		m.spinnerTicking = true
+		return m, internal.SpinnerTickCmd()
 
 	case internal.ExecFinishedMsg:
 		m.editor.RunningCode = false
+		m.spinnerTicking = false
 		m.editor.ShowRunner = true
 		m.editor.RunnerResult = &msg.Result
 		m.editor.Message = fmt.Sprintf("run completed (exit %d · %v)", msg.Result.ExitCode, msg.Result.Duration.Round(time.Millisecond))
@@ -261,7 +332,7 @@ Controls:
   Focus Mode:   f / F (zoom focused block to fill terminal viewport)
   Live Runner:  X / ctrl+x (run code block), x (run code / toggle task)
   Theme:        t / T / f2 (cycle color themes: tokyo-night, dracula, nord, ...)
-  Zen Mode:     z (toggle distraction-free zen mode)
+  Zen Mode:     z (toggle clean mode: hides status bar, hints, and progress line)
   Line numbers: L (toggle code block line numbers)
   Timer:        c (toggle presentation timer), C (reset timer)
   Auto-play:    A (toggle auto-advance / rehearsal pacing)
@@ -272,7 +343,7 @@ Controls:
   Stats:        S (presentation statistics & deck metrics)
   Notes:        n (toggle speaker notes overlay)
   Alignment:    Tab / ctrl+a (cycle left/center/right alignment)
-  Media:        p (open focused image card in desktop viewer)
+  Media:        p (open focused link in browser / image in viewer)
   Help:         ? / f1 (in-app help modal)
   Editor:       i (edit block), Enter (save), Esc (cancel)
   Quit:         q / ctrl+c (auto-saves any changes)`)
@@ -780,7 +851,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		d := internal.ParseDeck(string(src))
 		d.BaseDir = filepath.Dir(deckFile)
 		start := time.Now()
-		passed, failed, results := internal.TestAllDeckCode(d, 5*time.Second)
+		passed, failed, results := internal.TestAllDeckCode(d, internal.DefaultTimeout)
 		fmt.Fprint(stdout, internal.FormatTestCodeCLI(deckFile, passed, failed, results, time.Since(start)))
 		if failed > 0 {
 			return 1

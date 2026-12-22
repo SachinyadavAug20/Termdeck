@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -29,6 +30,7 @@ const (
 	BlockDivider
 	BlockBranch
 	BlockColumns
+	BlockAnim
 )
 
 type Block struct {
@@ -46,6 +48,8 @@ type Block struct {
 	NoEval       bool
 	Columns      [][]Block
 	Env          []string // environment variables for code execution
+	Frames       [][]string
+	AnimSpeedMs  int
 }
 
 // --- Slide & Deck ---
@@ -220,6 +224,8 @@ func (s *Slide) Summary() string {
 			hasBranch = true
 		case BlockColumns:
 			hasColumns = true
+		case BlockAnim:
+			kinds = append(kinds, "anim")
 		case BlockList:
 			trimmed := strings.TrimSpace(b.Text)
 			if strings.HasPrefix(trimmed, "- [ ]") || strings.HasPrefix(trimmed, "- [x]") {
@@ -577,6 +583,12 @@ func parseSlide(lines []string) Slide {
 	codeNoEval := false
 	var codeLines []string
 
+	inAnim := false
+	animLang := ""
+	animSpeedMs := 0
+	var animFrames [][]string
+	var animLines []string
+
 	inNotes := false
 	var noteLines []string
 
@@ -597,6 +609,44 @@ func parseSlide(lines []string) Slide {
 		codeLines = nil
 		codeLang = ""
 		codeNoEval = false
+	}
+
+	flushAnimFrame := func() {
+		for len(animLines) > 0 && strings.TrimSpace(animLines[0]) == "" {
+			animLines = animLines[1:]
+		}
+		for len(animLines) > 0 && strings.TrimSpace(animLines[len(animLines)-1]) == "" {
+			animLines = animLines[:len(animLines)-1]
+		}
+		if len(animLines) > 0 {
+			frame := append([]string(nil), animLines...)
+			animFrames = append(animFrames, frame)
+		}
+		animLines = nil
+	}
+
+	flushAnim := func() {
+		flushAnimFrame()
+		if len(animFrames) > 0 {
+			speed := animSpeedMs
+			if speed <= 0 {
+				speed = 800
+			}
+			first := animFrames[0]
+			blocks = append(blocks, Block{
+				Kind:        BlockAnim,
+				Lang:        animLang,
+				Frames:      animFrames,
+				Text:        strings.Join(first, "\n"),
+				Lines:       first,
+				AnimSpeedMs: speed,
+			})
+		}
+		inAnim = false
+		animLang = ""
+		animSpeedMs = 0
+		animFrames = nil
+		animLines = nil
 	}
 
 	flushNotes := func() {
@@ -707,6 +757,20 @@ func parseSlide(lines []string) Slide {
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 
+		// Animated frame-block mode
+		if inAnim {
+			if trimmed == "::frame" || trimmed == "---frame---" || trimmed == ":::frame" {
+				flushAnimFrame()
+				continue
+			}
+			if trimmed == "::endanim" || trimmed == "::end" || trimmed == ":::" || trimmed == "::endframe" {
+				flushAnim()
+				continue
+			}
+			animLines = append(animLines, line)
+			continue
+		}
+
 		// Column parsing mode
 		if inColumns {
 			if trimmed == ":::" || trimmed == ":::end" || trimmed == "::end" || trimmed == "::columns end" {
@@ -780,6 +844,13 @@ func parseSlide(lines []string) Slide {
 				if strings.HasPrefix(trimmed, "::code") && trimmed == "::code" {
 					continue
 				}
+			}
+			if strings.HasPrefix(trimmed, "::anim") {
+				inAnim = true
+				animLang, animSpeedMs = parseAnimAttrs(strings.TrimPrefix(trimmed, "::anim"))
+				animFrames = nil
+				animLines = nil
+				continue
 			}
 			if inNotes {
 				flushNotes()
@@ -993,6 +1064,9 @@ func parseSlide(lines []string) Slide {
 	if inCode {
 		flushCode()
 	}
+	if inAnim {
+		flushAnim()
+	}
 	if inNotes {
 		flushNotes()
 	}
@@ -1020,6 +1094,37 @@ func parseSlide(lines []string) Slide {
 func parseColumnBlocks(lines []string) []Block {
 	slide := parseSlide(lines)
 	return slide.Blocks
+}
+
+// parseAnimAttrs parses the attributes of an ::anim directive, e.g. "lang=text speed=650ms".
+func parseAnimAttrs(rest string) (lang string, speedMs int) {
+	speedMs = 800
+	for _, field := range strings.Fields(rest) {
+		lower := strings.ToLower(field)
+		switch {
+		case strings.HasPrefix(lower, "lang="):
+			lang = strings.Trim(field[5:], `"',`)
+		case strings.HasPrefix(lower, "speed="):
+			val := strings.ToLower(field[6:])
+			if strings.HasSuffix(val, "ms") {
+				if n, err := strconv.Atoi(strings.TrimSuffix(val, "ms")); err == nil && n > 0 {
+					speedMs = n
+				}
+			} else if strings.HasSuffix(val, "s") {
+				if n, err := strconv.ParseFloat(strings.TrimSuffix(val, "s"), 64); err == nil && n > 0 {
+					speedMs = int(n * 1000)
+				}
+			} else {
+				if n, err := strconv.Atoi(val); err == nil && n > 0 {
+					speedMs = n
+				}
+			}
+		}
+	}
+	if speedMs < 100 {
+		speedMs = 100
+	}
+	return lang, speedMs
 }
 
 func ParseDirective(line string) (key, value string) {
@@ -1420,7 +1525,137 @@ func SerializeBlock(blk Block) string {
 		}
 		b.WriteString(":::")
 		return b.String()
+	case BlockAnim:
+		var b strings.Builder
+		attrs := ""
+		if blk.Lang != "" {
+			attrs += " lang=" + blk.Lang
+		}
+		speed := blk.AnimSpeedMs
+		if speed <= 0 {
+			speed = 800
+		}
+		attrs += fmt.Sprintf(" speed=%dms", speed)
+		fmt.Fprintf(&b, "::anim%s\n", attrs)
+		for i, frame := range blk.Frames {
+			if i > 0 {
+				b.WriteString("::frame\n")
+			}
+			b.WriteString(strings.Join(frame, "\n"))
+			b.WriteString("\n")
+		}
+		b.WriteString("::endanim")
+		return b.String()
 	default:
 		return blk.Text
 	}
+}
+
+// --- Links & animation helpers ---
+
+var (
+	reInlineLink = regexp.MustCompile(`\[([^\]\n]+)\]\(([^)\n]+)\)`)
+	reBareURL    = regexp.MustCompile(`https?://[^\s)\]>"']+`)
+)
+
+// ExtractFirstURL returns the first URL in text, preferring markdown link targets.
+func ExtractFirstURL(text string) string {
+	if m := reInlineLink.FindStringSubmatch(text); len(m) == 3 {
+		return strings.TrimSpace(m[2])
+	}
+	if m := reBareURL.FindString(text); m != "" {
+		return trimTrailingURLPunct(m)
+	}
+	return ""
+}
+
+// InlineMarkdownLink finds the first [label](url) markdown link in text.
+func InlineMarkdownLink(text string) (label, url string, ok bool) {
+	if m := reInlineLink.FindStringSubmatch(text); len(m) == 3 {
+		return strings.TrimSpace(m[1]), strings.TrimSpace(m[2]), true
+	}
+	return "", "", false
+}
+
+// BlockHasURL reports whether a block contains an HTTP(S) link.
+func BlockHasURL(blk Block) bool {
+	return firstURLInBlock(blk) != ""
+}
+
+func firstURLInBlock(blk Block) string {
+	texts := []string{blk.Text, blk.Src, blk.Directive, strings.Join(blk.Lines, "\n")}
+	for _, f := range blk.Frames {
+		texts = append(texts, strings.Join(f, "\n"))
+	}
+	for _, t := range texts {
+		if u := ExtractFirstURL(t); u != "" {
+			return u
+		}
+	}
+	for _, col := range blk.Columns {
+		for _, inner := range col {
+			if u := firstURLInBlock(inner); u != "" {
+				return u
+			}
+		}
+	}
+	return ""
+}
+
+// SlideHasAnimation reports whether any block on the slide is an animated frame block.
+func SlideHasAnimation(s Slide) bool {
+	for _, b := range s.Blocks {
+		if b.Kind == BlockAnim && len(b.Frames) > 0 {
+			return true
+		}
+		if b.Kind == BlockColumns {
+			for _, col := range b.Columns {
+				for _, inner := range col {
+					if inner.Kind == BlockAnim && len(inner.Frames) > 0 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// DeckHasAnimations reports whether the deck contains any animated blocks.
+func DeckHasAnimations(d Deck) bool {
+	for _, s := range d.Slides {
+		if SlideHasAnimation(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// SlideAnimationInterval returns the frame interval for the slide's animation,
+// defaulting to 800ms when absent.
+func SlideAnimationInterval(s Slide) time.Duration {
+	best := 0
+	consider := func(b Block) {
+		if b.Kind == BlockAnim && len(b.Frames) > 0 {
+			if b.AnimSpeedMs > 0 && (best == 0 || b.AnimSpeedMs < best) {
+				best = b.AnimSpeedMs
+			} else if b.AnimSpeedMs <= 0 && best == 0 {
+				best = 800
+			}
+		}
+	}
+	for _, b := range s.Blocks {
+		consider(b)
+		if b.Kind == BlockColumns {
+			for _, col := range b.Columns {
+				for _, inner := range col {
+					consider(inner)
+				}
+			}
+		}
+	}
+	if best <= 0 {
+		best = 800
+	}
+	return time.Duration(best) * time.Millisecond
 }

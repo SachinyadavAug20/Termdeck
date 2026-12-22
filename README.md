@@ -107,7 +107,7 @@ For the complete day-by-day development timeline, release notes, and feature add
 | `/` | Quick Jump modal (numeric jump or live fuzzy title search) |
 | `o` / `O` | Slide Overview & 2D Grid Sorter (navigate cards, `Enter` to jump) |
 | `t` `T` `F2` | Cycle color theme (`tokyo-night`, `dracula`, `nord`, etc.) |
-| `z` | Toggle distraction-free Zen mode (hides status bar) |
+| `z` | Toggle clean Zen mode (hides status bar, shortcut hints, and progress line) |
 | `c` / `C` | Toggle presentation stopwatch (`c`) / Reset timer to 00:00 (`C`) |
 | `A` | Toggle auto-advance rehearsal pacing mode |
 | `r` / `R` | Reload deck file from disk (manual refresh) |
@@ -119,7 +119,8 @@ For the complete day-by-day development timeline, release notes, and feature add
 | `x` | Run focused code block live (or toggle task checklist `[ ]` ⇄ `[x]`) |
 | `n` | Toggle speaker notes overlay (hidden from audience canvas) |
 | `Tab` `Ctrl+A` | Cycle alignment (`left` → `center` → `right`) & auto-save |
-| `p` | Open focused image in system viewer |
+| `p` | Open focused link in browser / image in system viewer |
+| `s` | Pause / resume animation frames on the current slide |
 | `g` / `G` | First slide (resets loops) / Last slide |
 | `:` `Ctrl+P` | Open **Searchable Command Palette** (filter & execute all 30+ actions) |
 | `?` `F1` | Open **Interactive Learning Hub** (5-tab guide; `Tab`/`1`-`5` switch, `Esc` close) |
