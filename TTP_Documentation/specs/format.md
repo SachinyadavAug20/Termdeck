@@ -345,6 +345,85 @@ Speaker notes are completely omitted from the audience canvas by default. The bl
 | `q`, `Ctrl+C` | Quit (auto-saves any unsaved changes) |
 | `Esc` | Dismiss runner card / exit focus mode / close modals / clear status |
 
+## Advanced Visuals, Animations & Infinite Customization
+
+### Procedural ASCII Animations (`::anim preset=...`)
+
+Generate live, deterministic ASCII/Unicode animations without authoring manual frames:
+
+```markdown
+::anim preset=matrix speed=110ms width=40 height=7
+::anim preset=typing speed=75ms width=44 text="Booting Termdeck Engine..."
+```
+
+Supported presets: `matrix`, `wave`, `bars`, `radar`, `pulse`, `typing`, `stars` (`starfield`), `dna`, `fire`, `clock`, `network`, `orbit`.
+
+### ASCII Block-Art Banners (`::banner`)
+
+```markdown
+::banner style=gradient TERMDECK
+::banner style=neon LIVE DEMO
+::banner style=box v1.0
+```
+
+Styles: `accent` (default), `gradient`, `neon`, `box`. Automatically falls back to a single-line bold heading if the terminal is narrower than the banner.
+
+### Data Widgets, Badges, KPIs & Timelines
+
+```markdown
+::gauge CPU Usage | 78%
+::chart Latency | p50:12 | p95:45 | p99:120
+::sparkline Throughput | 10 25 18 42 60 35 48
+::badge Go 1.25 | Zero-Deps | <0.2ms | MIT
+::kpi Latency: 0.25ms | Coverage: 90% | Tests: 185+
+
+::timeline
+- v0.1 | Core Markdown & TUI
+- v0.8 | Non-Linear DAG & Loops
+- v1.0 | Procedural ASCII & Live Polls
+```
+
+### Interactive Polls & Quizzes (`::poll`, `::quiz`)
+
+```markdown
+::poll Which terminal feature is your favorite?
+- Procedural ASCII Animations
+- Non-Linear DAG Branching
+
+::quiz What key opens the Command Palette?
+- Ctrl+K
+* : or Ctrl+P
+```
+
+Press `1`–`9` to vote or answer live, and `0` to reset.
+
+### Incremental Reveals (`::pause` / `::step`) & Slide Frames (`::frame`)
+
+- Insert `::pause` (or `::step`) between blocks to reveal them one group at a time with `Space` / `→` (rewind with `←`, or run `reveal_all` from the Command Palette).
+- Wrap any slide in a decorative border with `::frame rounded|double|heavy|ascii`.
+
+### Infinite Customization (Frontmatter & Per-Slide Overrides)
+
+```yaml
+---
+title: Custom Deck
+theme: synthwave
+theme.accent: "#ff6b6b"
+theme.laser: "#00ff99"
+transition: wipe
+progress_style: blocks
+header: "{title} · {theme}"
+footer: "Slide {slide}/{total} ({pct}) · Timer {timer}"
+bind.T: transition
+bind.S: spotlight
+---
+```
+
+- **12 Built-in Themes**: `termdeck`, `tokyo-night`, `dracula`, `catppuccin`, `nord`, `gruvbox`, `monokai`, `solarized`, `cyberpunk`, `synthwave`, `rose-pine`, `kanagawa`, plus any `#RGB` / `#RRGGBB` hex color.
+- **Per-Slide Theme/Header/Footer**: Use `::theme dracula accent=#ff6b6b`, `::header ...`, and `::footer ...` on individual slides.
+- **Progress Styles**: `line`, `blocks`, `dots`, `arrows`, `neon` (also cycleable via Command Palette `Cycle Progress Bar Style`).
+- **Command Palette Extras**: `Cycle Slide Transition Effect`, `Toggle Block Spotlight Mode`, `Cycle Laser Pointer Style`, and `Reveal All Incremental Steps`.
+
 ## Example
 
-See `demo.deck.md`.
+See `demo.deck.md` and `showcase.deck.md`.

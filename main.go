@@ -97,6 +97,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.animTicking = true
 			cmds = append(cmds, internal.AnimTickCmd(m.animationInterval()))
 		}
+		if m.editor.TransitionFrame > 0 {
+			cmds = append(cmds, internal.TransitionTickCmd())
+		}
 		if len(cmds) == 0 {
 			return m, nil
 		}
@@ -113,6 +116,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.editor.AdvanceAnimation(&m.deck)
 		m.animTicking = true
 		return m, internal.AnimTickCmd(m.animationInterval())
+
+	case internal.TransitionTickMsg:
+		if m.editor.TransitionFrame > 0 {
+			m.editor.TransitionFrame--
+			if m.editor.TransitionFrame > 0 {
+				return m, internal.TransitionTickCmd()
+			}
+		}
+		return m, nil
 
 	case internal.SpinnerTickMsg:
 		if !m.editor.RunningCode {

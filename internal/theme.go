@@ -89,6 +89,9 @@ var registry = []Theme{
 	buildTheme("monokai", "Monokai", "#66d9ef", "#ae81ff", "#a6e22e", "#fd971f", "#75715e", "#75715e", "#272822", "#f92672"),
 	buildTheme("solarized", "Solarized Dark", "#268bd2", "#2aa198", "#859900", "#cb4b16", "#586e75", "#073642", "#002b36", "#dc322f"),
 	buildTheme("cyberpunk", "Cyberpunk", "#00ffff", "#ff0055", "#00ff66", "#ffff00", "#625470", "#3d2d4c", "#1a1025", "#ff0055"),
+	buildTheme("synthwave", "Synthwave '84", "#ff7edb", "#36f9f6", "#72f1b8", "#fede5d", "#848bbd", "#495495", "#241b2f", "#fe4450"),
+	buildTheme("rose-pine", "Rosé Pine", "#ebbcba", "#9ccfd8", "#31748f", "#f6c177", "#6e6a86", "#403d52", "#1f1d2e", "#eb6f92"),
+	buildTheme("kanagawa", "Kanagawa Wave", "#7e9cd8", "#7fb4ca", "#98bb6c", "#ffa066", "#727169", "#54546d", "#1f1f28", "#e82424"),
 }
 
 var currentTheme = registry[0]
@@ -114,11 +117,57 @@ func CurrentTheme() Theme {
 	return currentTheme
 }
 
-// SetCurrentTheme resolves and sets the active theme by name or hex code.
-func SetCurrentTheme(name string) Theme {
+// SetCurrentTheme resolves and sets the active theme by name, hex code, or token overrides.
+func SetCurrentTheme(name string, overrides ...map[string]string) Theme {
 	th := ResolveTheme(name)
+	if len(overrides) > 0 && len(overrides[0]) > 0 {
+		th = ApplyThemeOverrides(th, overrides[0])
+	}
 	currentTheme = th
 	return th
+}
+
+// ApplyThemeOverrides builds a custom Theme by overriding individual color tokens on top of base.
+func ApplyThemeOverrides(base Theme, overrides map[string]string) Theme {
+	if len(overrides) == 0 {
+		return base
+	}
+	pick := func(key, fallback string) string {
+		if v, ok := overrides[key]; ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		return fallback
+	}
+	return buildTheme(
+		"custom",
+		base.Name+" (Custom)",
+		pick("accent", base.Accent),
+		pick("secondary", base.Secondary),
+		pick("success", base.Success),
+		pick("warning", base.Warning),
+		pick("comment", base.Comment),
+		pick("muted", base.Muted),
+		pick("dim_track", base.DimTrack),
+		pick("laser", base.Laser),
+	)
+}
+
+// ParseThemeSpec parses strings like "dracula accent=#ff6b6b" or "#3b82f6" into (baseName, overrides).
+func ParseThemeSpec(spec string) (string, map[string]string) {
+	base := ""
+	overrides := map[string]string{}
+	for _, f := range strings.Fields(spec) {
+		if eq := strings.Index(f, "="); eq > 0 {
+			k := strings.ToLower(strings.TrimSpace(f[:eq]))
+			v := strings.Trim(strings.TrimSpace(f[eq+1:]), `"',`)
+			if v != "" {
+				overrides[k] = v
+			}
+		} else if base == "" {
+			base = f
+		}
+	}
+	return base, overrides
 }
 
 // ResolveTheme finds a matching theme from candidates, falling back to the default Termdeck theme.

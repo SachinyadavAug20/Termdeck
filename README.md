@@ -32,6 +32,9 @@ deck init presentation.deck.md
 # Launch interactive presentation
 deck demo.deck.md
 
+# Launch the advanced ASCII animations & widgets showcase
+deck showcase.deck.md
+
 # View terminal ASCII topology map
 deck --graph demo.deck.md
 
@@ -65,7 +68,11 @@ deck --test-code demo.deck.md
 - **Preset Routes (`P`) & Audience Tracks (`K`)**: Filter presentation paths for different talk formats (lightning vs deep-dive) or audiences (executive vs engineering).
 - **Traversal History & Reflog (`H`)**: Visual presentation journey stack with instant rewind capabilities (`1`–`9` or `Enter`).
 - **Standalone Offline HTML Export (`E`)**: Single-file distributable HTML presentation with theme styling, embedded assets, and interactive JS graph navigation.
-- **Dynamic Theme Engine**: 9 curated developer color schemes (`tokyo-night`, `dracula`, `nord`, `catppuccin`, `monokai`, etc.) plus custom hex colors.
+- **Dynamic Theme Engine & Infinite Palette Customization**: 12 curated developer color schemes (`tokyo-night`, `dracula`, `nord`, `catppuccin`, `monokai`, `cyberpunk`, `synthwave`, `rose-pine`, `kanagawa`, etc.), custom hex colors (`#3b82f6`), frontmatter token overrides (`theme.accent`, `theme.secondary`, `theme.laser`, etc.), and per-slide `::theme` overrides.
+- **Built-in ASCII Banners & 12 Procedural Live Animations**: Render 5-row Unicode block-art banners (`::banner style=gradient|neon|box|accent TEXT`) and zero-asset procedural animations (`::anim preset=matrix|wave|bars|radar|pulse|typing|stars|dna|fire|clock|network|orbit`) with configurable speed and dimensions.
+- **Data Telemetry Widgets & Live Polls**: Native `::gauge`, `::chart`, `::sparkline`, `::badge`, `::kpi`, `::timeline`, `::poll`, and `::quiz` blocks right inside Markdown slides, with interactive `1`–`9` voting/answering.
+- **Incremental Step Reveals & Slide Transitions**: Progressive `::pause` / `::step` block reveals, smooth `wipe`, `slide-left`, and `dissolve` slide transitions, decorative `::frame` borders, and block Spotlight mode.
+- **Infinite Deck Customization**: Custom `header:` / `footer:` template bars (`{title}`, `{slide}`, `{total}`, `{pct}`, `{timer}`, `{theme}`), 5 progress bar styles (`line`, `blocks`, `dots`, `arrows`, `neon`), laser pointer glyph cycling, and custom deck keybindings (`bind.<key>: <command_id>`).
 - **Configuration File** (`deck --config`): Load presentation settings from `~/.termdeck/config.toml` or `./termdeck.toml`/`.yml`. Supports theme, autoplay delay, tracks, routes, and more via INI-style key: value format. Environment variables (`TERMDECK_THEME`, `TERMDECK_AUTOPLAY`, etc.) override config file values.
 
 - **Performance & Quality**: Sub-millisecond rendering (<0.26ms/op), 89.2% statement coverage across 175+ unit tests, and zero runtime dependencies.

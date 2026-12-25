@@ -181,6 +181,16 @@ func renderBlockHTML(blk Block, baseDir string) string {
 
 	case BlockAnim:
 		frames := blk.Frames
+		if blk.AnimPreset != "" {
+			period := ProceduralAnimPeriod(blk.AnimPreset, blk.Text)
+			if period > 20 {
+				period = 20
+			}
+			frames = make([][]string, period)
+			for i := 0; i < period; i++ {
+				frames[i] = RenderProceduralAnimFrame(blk.AnimPreset, blk.Text, blk.AnimWidth, blk.AnimHeight, i)
+			}
+		}
 		if len(frames) == 0 && len(blk.Lines) > 0 {
 			frames = [][]string{blk.Lines}
 		}
@@ -205,6 +215,57 @@ func renderBlockHTML(blk Block, baseDir string) string {
 			sb.WriteString(fmt.Sprintf("      <pre class=\"anim-frame%s\">%s</pre>\n", active, strings.Join(lines, "\n")))
 		}
 		sb.WriteString("    </div>\n")
+		return sb.String()
+
+	case BlockBanner:
+		rows := RenderASCIIBannerRows(blk.Text)
+		if len(rows) == 0 {
+			return fmt.Sprintf("    <h1>%s</h1>\n", html.EscapeString(blk.Text))
+		}
+		return fmt.Sprintf("    <pre class=\"ascii-banner\" style=\"color:var(--accent);font-weight:bold;\">%s</pre>\n", html.EscapeString(strings.Join(rows, "\n")))
+
+	case BlockGauge:
+		lbl, pct, det := ParseGaugeSpec(blk.Text)
+		return fmt.Sprintf("    <div class=\"callout tip\"><strong>%s</strong>: %.0f%% (%s)</div>\n", html.EscapeString(lbl), pct, html.EscapeString(det))
+
+	case BlockChart:
+		title, items := ParseChartSpec(blk.Text)
+		var sb strings.Builder
+		sb.WriteString("    <div class=\"callout\">")
+		if title != "" {
+			sb.WriteString(fmt.Sprintf("<strong>%s</strong><br/>", html.EscapeString(title)))
+		}
+		for _, it := range items {
+			sb.WriteString(fmt.Sprintf("<div>%s: %.1f</div>", html.EscapeString(it.Label), it.Value))
+		}
+		sb.WriteString("</div>\n")
+		return sb.String()
+
+	case BlockSparkline:
+		return fmt.Sprintf("    <div class=\"callout\"><code>%s</code></div>\n", html.EscapeString(blk.Text))
+
+	case BlockPoll, BlockQuiz:
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("    <div class=\"callout\"><strong>%s</strong><ul>\n", html.EscapeString(blk.Text)))
+		for _, opt := range ParsePollOptions(blk.Lines) {
+			sb.WriteString(fmt.Sprintf("      <li>%s</li>\n", html.EscapeString(opt.Label)))
+		}
+		sb.WriteString("    </ul></div>\n")
+		return sb.String()
+
+	case BlockBadge:
+		return fmt.Sprintf("    <div class=\"callout\">%s</div>\n", html.EscapeString(blk.Text))
+
+	case BlockKPI:
+		return fmt.Sprintf("    <div class=\"callout tip\"><strong>%s</strong></div>\n", html.EscapeString(blk.Text))
+
+	case BlockTimeline:
+		var sb strings.Builder
+		sb.WriteString("    <ul class=\"timeline\">\n")
+		for _, l := range blk.Lines {
+			sb.WriteString(fmt.Sprintf("      <li>%s</li>\n", html.EscapeString(strings.TrimSpace(strings.TrimPrefix(l, "- ")))))
+		}
+		sb.WriteString("    </ul>\n")
 		return sb.String()
 
 	case BlockTable:

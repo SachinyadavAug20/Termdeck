@@ -31,6 +31,16 @@ const (
 	BlockBranch
 	BlockColumns
 	BlockAnim
+	BlockBanner
+	BlockGauge
+	BlockChart
+	BlockSparkline
+	BlockPoll
+	BlockQuiz
+	BlockPause
+	BlockBadge
+	BlockKPI
+	BlockTimeline
 )
 
 type Block struct {
@@ -50,6 +60,10 @@ type Block struct {
 	Env          []string // environment variables for code execution
 	Frames       [][]string
 	AnimSpeedMs  int
+	AnimPreset   string
+	AnimWidth    int
+	AnimHeight   int
+	BannerStyle  string
 }
 
 // --- Slide & Deck ---
@@ -84,12 +98,54 @@ type Slide struct {
 	Blocks []Block
 	Align  AlignKind
 	Loop   *LoopConfig
+	Frame  string
+	Theme  string
+	Header string
+	Footer string
 }
 
 func (s *Slide) VisibleBlockIndices() []int {
 	var indices []int
 	for i, b := range s.Blocks {
 		if b.Kind == BlockDirective && strings.HasPrefix(b.Directive, "::notes") {
+			continue
+		}
+		if b.Kind == BlockPause {
+			continue
+		}
+		indices = append(indices, i)
+	}
+	return indices
+}
+
+// PauseCount returns the number of ::pause / ::step markers on the slide.
+func (s *Slide) PauseCount() int {
+	count := 0
+	for _, b := range s.Blocks {
+		if b.Kind == BlockPause {
+			count++
+		}
+	}
+	return count
+}
+
+// VisibleBlockIndicesAtStep returns the visible block indices up to the given reveal step.
+// If step < 0 or the slide has no ::pause markers, all visible blocks are returned.
+func (s *Slide) VisibleBlockIndicesAtStep(step int) []int {
+	if step < 0 || s.PauseCount() == 0 {
+		return s.VisibleBlockIndices()
+	}
+	var indices []int
+	pausesSeen := 0
+	for i, b := range s.Blocks {
+		if b.Kind == BlockDirective && strings.HasPrefix(b.Directive, "::notes") {
+			continue
+		}
+		if b.Kind == BlockPause {
+			pausesSeen++
+			if pausesSeen > step {
+				break
+			}
 			continue
 		}
 		indices = append(indices, i)
@@ -278,12 +334,18 @@ func (s *Slide) FindBranchByKey(key string) *Branch {
 }
 
 type Deck struct {
-	Meta    map[string]string
-	Slides  []Slide
-	BaseDir string
-	Align   AlignKind
-	Theme   string
-	Routes  map[string][]string // Route name -> slice of slide target IDs / slugs
+	Meta           map[string]string
+	Slides         []Slide
+	BaseDir        string
+	Align          AlignKind
+	Theme          string
+	ThemeOverrides map[string]string
+	Transition     string
+	Header         string
+	Footer         string
+	ProgressStyle  string
+	Keybinds       map[string]string
+	Routes         map[string][]string // Route name -> slice of slide target IDs / slugs
 }
 
 func (d *Deck) AllRouteNames() []string {
@@ -500,7 +562,41 @@ func ParseDeck(src string) Deck {
 		deckTheme = strings.ToLower(strings.TrimSpace(th))
 	}
 
-	return Deck{Meta: meta, Slides: slides, Align: deckAlign, Theme: deckTheme, Routes: routes}
+	deckTransition := "none"
+	if tr, ok := meta["transition"]; ok {
+		deckTransition = strings.ToLower(strings.TrimSpace(tr))
+	}
+
+	themeOverrides := map[string]string{}
+	keybinds := map[string]string{}
+	for k, v := range meta {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if strings.HasPrefix(kl, "theme.") {
+			tok := strings.TrimPrefix(kl, "theme.")
+			if tok != "" && strings.TrimSpace(v) != "" {
+				themeOverrides[tok] = strings.TrimSpace(v)
+			}
+		} else if strings.HasPrefix(kl, "bind.") {
+			bindKey := strings.TrimPrefix(k, "bind.")
+			if bindKey != "" && strings.TrimSpace(v) != "" {
+				keybinds[bindKey] = strings.TrimSpace(v)
+			}
+		}
+	}
+
+	return Deck{
+		Meta:           meta,
+		Slides:         slides,
+		Align:          deckAlign,
+		Theme:          deckTheme,
+		ThemeOverrides: themeOverrides,
+		Transition:     deckTransition,
+		Header:         strings.TrimSpace(meta["header"]),
+		Footer:         strings.TrimSpace(meta["footer"]),
+		ProgressStyle:  strings.ToLower(strings.TrimSpace(meta["progress_style"])),
+		Keybinds:       keybinds,
+		Routes:         routes,
+	}
 }
 
 func parseRouteLine(s string) (string, []string, bool) {
@@ -586,8 +682,25 @@ func parseSlide(lines []string) Slide {
 	inAnim := false
 	animLang := ""
 	animSpeedMs := 0
+	animPreset := ""
+	animWidth := 0
+	animHeight := 0
+	animText := ""
 	var animFrames [][]string
 	var animLines []string
+
+	inPoll := false
+	pollIsQuiz := false
+	pollQuestion := ""
+	var pollLines []string
+
+	inTimeline := false
+	var timelineLines []string
+
+	var slideFrame string
+	var slideTheme string
+	var slideHeader string
+	var slideFooter string
 
 	inNotes := false
 	var noteLines []string
@@ -657,6 +770,33 @@ func parseSlide(lines []string) Slide {
 			Text:      strings.Join(noteLines, "\n"),
 		})
 		noteLines = nil
+	}
+
+	flushPoll := func() {
+		kind := BlockPoll
+		if pollIsQuiz {
+			kind = BlockQuiz
+		}
+		blocks = append(blocks, Block{
+			Kind:  kind,
+			Text:  pollQuestion,
+			Lines: append([]string(nil), pollLines...),
+		})
+		inPoll = false
+		pollIsQuiz = false
+		pollQuestion = ""
+		pollLines = nil
+	}
+
+	flushTimeline := func() {
+		if len(timelineLines) > 0 {
+			blocks = append(blocks, Block{
+				Kind:  BlockTimeline,
+				Lines: append([]string(nil), timelineLines...),
+			})
+		}
+		inTimeline = false
+		timelineLines = nil
 	}
 
 	flushTable := func() {
@@ -846,11 +986,41 @@ func parseSlide(lines []string) Slide {
 				}
 			}
 			if strings.HasPrefix(trimmed, "::anim") {
+				if inPoll {
+					flushPoll()
+				}
+				animLang, animSpeedMs, animPreset, animWidth, animHeight, animText = parseAnimFullAttrs(strings.TrimPrefix(trimmed, "::anim"))
+				if animPreset != "" {
+					if animSpeedMs <= 0 {
+						animSpeedMs = 150
+					}
+					first := RenderProceduralAnimFrame(animPreset, animText, animWidth, animHeight, 0)
+					blocks = append(blocks, Block{
+						Kind:        BlockAnim,
+						Lang:        animLang,
+						Text:        animText,
+						Lines:       first,
+						AnimSpeedMs: animSpeedMs,
+						AnimPreset:  animPreset,
+						AnimWidth:   animWidth,
+						AnimHeight:  animHeight,
+					})
+					animPreset = ""
+					animText = ""
+					animWidth = 0
+					animHeight = 0
+					continue
+				}
 				inAnim = true
-				animLang, animSpeedMs = parseAnimAttrs(strings.TrimPrefix(trimmed, "::anim"))
 				animFrames = nil
 				animLines = nil
 				continue
+			}
+			if inPoll {
+				flushPoll()
+			}
+			if inTimeline {
+				flushTimeline()
 			}
 			if inNotes {
 				flushNotes()
@@ -933,6 +1103,52 @@ func parseSlide(lines []string) Slide {
 				continue
 			}
 
+			if key == "frame" {
+				slideFrame = strings.ToLower(strings.TrimSpace(val))
+				continue
+			} else if key == "theme" {
+				slideTheme = strings.TrimSpace(val)
+				continue
+			} else if key == "header" {
+				slideHeader = strings.TrimSpace(val)
+				continue
+			} else if key == "footer" {
+				slideFooter = strings.TrimSpace(val)
+				continue
+			} else if key == "pause" || key == "step" {
+				blocks = append(blocks, Block{Kind: BlockPause, Directive: "::" + key, Raw: line})
+				continue
+			} else if key == "banner" {
+				bStyle, bText := parseBannerVal(val)
+				blocks = append(blocks, Block{Kind: BlockBanner, Text: bText, BannerStyle: bStyle, Raw: line})
+				continue
+			} else if key == "gauge" {
+				blocks = append(blocks, Block{Kind: BlockGauge, Text: val, Raw: line})
+				continue
+			} else if key == "chart" {
+				blocks = append(blocks, Block{Kind: BlockChart, Text: val, Raw: line})
+				continue
+			} else if key == "sparkline" {
+				blocks = append(blocks, Block{Kind: BlockSparkline, Text: val, Raw: line})
+				continue
+			} else if key == "badge" || key == "badges" || key == "pills" {
+				blocks = append(blocks, Block{Kind: BlockBadge, Text: val, Raw: line})
+				continue
+			} else if key == "kpi" || key == "metrics" {
+				blocks = append(blocks, Block{Kind: BlockKPI, Text: val, Raw: line})
+				continue
+			} else if key == "timeline" {
+				inTimeline = true
+				timelineLines = nil
+				continue
+			} else if key == "poll" || key == "quiz" {
+				inPoll = true
+				pollIsQuiz = (key == "quiz")
+				pollQuestion = strings.TrimSpace(val)
+				pollLines = nil
+				continue
+			}
+
 			if key == "image" {
 				blocks = append(blocks, Block{Kind: BlockImage, Src: val})
 			} else if key == "hr" {
@@ -951,6 +1167,30 @@ func parseSlide(lines []string) Slide {
 		if inNotes {
 			noteLines = append(noteLines, line)
 			continue
+		}
+
+		if inPoll {
+			if trimmed == "" {
+				flushPoll()
+				continue
+			}
+			if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+				pollLines = append(pollLines, trimmed)
+				continue
+			}
+			flushPoll()
+		}
+
+		if inTimeline {
+			if trimmed == "" {
+				flushTimeline()
+				continue
+			}
+			if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+				timelineLines = append(timelineLines, trimmed)
+				continue
+			}
+			flushTimeline()
 		}
 
 		if trimmed == "" {
@@ -1076,6 +1316,12 @@ func parseSlide(lines []string) Slide {
 	if inCallout {
 		flushCallout()
 	}
+	if inPoll {
+		flushPoll()
+	}
+	if inTimeline {
+		flushTimeline()
+	}
 	if inColumns {
 		flushColumns()
 	}
@@ -1088,6 +1334,10 @@ func parseSlide(lines []string) Slide {
 		Blocks: blocks,
 		Align:  slideAlign,
 		Loop:   slideLoop,
+		Frame:  slideFrame,
+		Theme:  slideTheme,
+		Header: slideHeader,
+		Footer: slideFooter,
 	}
 }
 
@@ -1098,12 +1348,39 @@ func parseColumnBlocks(lines []string) []Block {
 
 // parseAnimAttrs parses the attributes of an ::anim directive, e.g. "lang=text speed=650ms".
 func parseAnimAttrs(rest string) (lang string, speedMs int) {
+	lang, speedMs, _, _, _, _ = parseAnimFullAttrs(rest)
+	return lang, speedMs
+}
+
+func parseAnimFullAttrs(rest string) (lang string, speedMs int, preset string, width int, height int, text string) {
 	speedMs = 800
+	if idx := strings.Index(strings.ToLower(rest), "text="); idx != -1 {
+		after := strings.TrimSpace(rest[idx+5:])
+		if strings.HasPrefix(after, `"`) {
+			if end := strings.Index(after[1:], `"`); end != -1 {
+				text = after[1 : 1+end]
+				rest = rest[:idx] + " " + after[end+2:]
+			}
+		} else {
+			text = after
+			rest = rest[:idx]
+		}
+	}
 	for _, field := range strings.Fields(rest) {
 		lower := strings.ToLower(field)
 		switch {
 		case strings.HasPrefix(lower, "lang="):
 			lang = strings.Trim(field[5:], `"',`)
+		case strings.HasPrefix(lower, "preset="):
+			preset = strings.ToLower(strings.Trim(field[7:], `"',`))
+		case strings.HasPrefix(lower, "width="):
+			if n, err := strconv.Atoi(field[6:]); err == nil && n > 0 {
+				width = n
+			}
+		case strings.HasPrefix(lower, "height="):
+			if n, err := strconv.Atoi(field[7:]); err == nil && n > 0 {
+				height = n
+			}
 		case strings.HasPrefix(lower, "speed="):
 			val := strings.ToLower(field[6:])
 			if strings.HasSuffix(val, "ms") {
@@ -1121,10 +1398,26 @@ func parseAnimAttrs(rest string) (lang string, speedMs int) {
 			}
 		}
 	}
-	if speedMs < 100 {
-		speedMs = 100
+	if preset != "" && speedMs == 800 {
+		speedMs = 150
 	}
-	return lang, speedMs
+	if speedMs < 60 {
+		speedMs = 60
+	}
+	return lang, speedMs, preset, width, height, text
+}
+
+func parseBannerVal(val string) (style string, text string) {
+	fields := strings.Fields(val)
+	var textParts []string
+	for _, f := range fields {
+		if strings.HasPrefix(strings.ToLower(f), "style=") {
+			style = strings.ToLower(strings.Trim(f[6:], `"',`))
+		} else {
+			textParts = append(textParts, f)
+		}
+	}
+	return style, strings.Join(textParts, " ")
 }
 
 func ParseDirective(line string) (key, value string) {
@@ -1526,6 +1819,23 @@ func SerializeBlock(blk Block) string {
 		b.WriteString(":::")
 		return b.String()
 	case BlockAnim:
+		if blk.AnimPreset != "" {
+			var attrs []string
+			attrs = append(attrs, "preset="+blk.AnimPreset)
+			if blk.AnimSpeedMs > 0 {
+				attrs = append(attrs, fmt.Sprintf("speed=%dms", blk.AnimSpeedMs))
+			}
+			if blk.AnimWidth > 0 {
+				attrs = append(attrs, fmt.Sprintf("width=%d", blk.AnimWidth))
+			}
+			if blk.AnimHeight > 0 {
+				attrs = append(attrs, fmt.Sprintf("height=%d", blk.AnimHeight))
+			}
+			if blk.Text != "" {
+				attrs = append(attrs, fmt.Sprintf("text=%q", blk.Text))
+			}
+			return "::anim " + strings.Join(attrs, " ")
+		}
 		var b strings.Builder
 		attrs := ""
 		if blk.Lang != "" {
@@ -1545,6 +1855,47 @@ func SerializeBlock(blk Block) string {
 			b.WriteString("\n")
 		}
 		b.WriteString("::endanim")
+		return b.String()
+	case BlockBanner:
+		if blk.BannerStyle != "" {
+			return fmt.Sprintf("::banner style=%s %s", blk.BannerStyle, blk.Text)
+		}
+		return "::banner " + blk.Text
+	case BlockGauge:
+		return "::gauge " + blk.Text
+	case BlockChart:
+		return "::chart " + blk.Text
+	case BlockSparkline:
+		return "::sparkline " + blk.Text
+	case BlockPoll:
+		var b strings.Builder
+		b.WriteString("::poll " + blk.Text)
+		for _, l := range blk.Lines {
+			b.WriteString("\n" + l)
+		}
+		return b.String()
+	case BlockQuiz:
+		var b strings.Builder
+		b.WriteString("::quiz " + blk.Text)
+		for _, l := range blk.Lines {
+			b.WriteString("\n" + l)
+		}
+		return b.String()
+	case BlockPause:
+		if blk.Directive != "" {
+			return blk.Directive
+		}
+		return "::pause"
+	case BlockBadge:
+		return "::badge " + blk.Text
+	case BlockKPI:
+		return "::kpi " + blk.Text
+	case BlockTimeline:
+		var b strings.Builder
+		b.WriteString("::timeline")
+		for _, l := range blk.Lines {
+			b.WriteString("\n" + l)
+		}
 		return b.String()
 	default:
 		return blk.Text
@@ -1604,14 +1955,17 @@ func firstURLInBlock(blk Block) string {
 
 // SlideHasAnimation reports whether any block on the slide is an animated frame block.
 func SlideHasAnimation(s Slide) bool {
+	isAnim := func(b Block) bool {
+		return b.Kind == BlockAnim && (len(b.Frames) > 0 || b.AnimPreset != "")
+	}
 	for _, b := range s.Blocks {
-		if b.Kind == BlockAnim && len(b.Frames) > 0 {
+		if isAnim(b) {
 			return true
 		}
 		if b.Kind == BlockColumns {
 			for _, col := range b.Columns {
 				for _, inner := range col {
-					if inner.Kind == BlockAnim && len(inner.Frames) > 0 {
+					if isAnim(inner) {
 						return true
 					}
 				}
@@ -1636,7 +1990,7 @@ func DeckHasAnimations(d Deck) bool {
 func SlideAnimationInterval(s Slide) time.Duration {
 	best := 0
 	consider := func(b Block) {
-		if b.Kind == BlockAnim && len(b.Frames) > 0 {
+		if b.Kind == BlockAnim && (len(b.Frames) > 0 || b.AnimPreset != "") {
 			if b.AnimSpeedMs > 0 && (best == 0 || b.AnimSpeedMs < best) {
 				best = b.AnimSpeedMs
 			} else if b.AnimSpeedMs <= 0 && best == 0 {

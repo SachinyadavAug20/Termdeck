@@ -303,7 +303,9 @@ func highlightCode(lines []string, lang string, showLineNumbers bool) string {
 				result.WriteString(gutter + currentTheme.SyntaxString.Render(line))
 			} else if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
 				result.WriteString(gutter + currentTheme.LaserPointerStyle.Render(line))
-			} else if strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++") {
+			} else if strings.HasPrefix(line, "@@") {
+				result.WriteString(gutter + currentTheme.SyntaxType.Render(line))
+			} else if strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++") {
 				result.WriteString(gutter + currentTheme.SyntaxComment.Render(line))
 			} else {
 				result.WriteString(gutter + currentTheme.SyntaxPlain.Render(line))
@@ -668,6 +670,46 @@ func renderBlockFrame(blk Block, w int, maxBlockH int, baseDir string, isCursor 
 		}
 
 	case BlockAnim:
+		if blk.AnimPreset != "" {
+			frame := RenderProceduralAnimFrame(blk.AnimPreset, blk.Text, blk.AnimWidth, blk.AnimHeight, animFrame)
+			period := ProceduralAnimPeriod(blk.AnimPreset, blk.Text)
+			frameIdx := animFrame % period
+			maxLineLen := 0
+			for _, l := range frame {
+				if n := len([]rune(l)); n > maxLineLen {
+					maxLineLen = n
+				}
+			}
+			maxBoxW := w - 2
+			if maxBoxW < 16 {
+				maxBoxW = 16
+			}
+			boxW := maxLineLen + 4
+			if boxW < 30 {
+				boxW = 30
+			}
+			if boxW > maxBoxW {
+				boxW = maxBoxW
+			}
+			colored := lipgloss.NewStyle().Foreground(lipgloss.Color(currentTheme.Secondary)).Render(strings.Join(frame, "\n"))
+			box := codeBlockStyle.Width(boxW).Render(colored)
+			speed := blk.AnimSpeedMs
+			if speed <= 0 {
+				speed = 150
+			}
+			header := dimStyle.Render(fmt.Sprintf("▶ %s · %d/%d · %dms · s pause", blk.AnimPreset, frameIdx+1, period, speed))
+			lines := strings.Split(box, "\n")
+			b.WriteString(header)
+			for idx, l := range lines {
+				b.WriteString("\n")
+				if idx == 0 && isCursor {
+					b.WriteString(cursorMark + l)
+				} else {
+					b.WriteString("  " + l)
+				}
+			}
+			break
+		}
 		frames := blk.Frames
 		if len(frames) == 0 && len(blk.Lines) > 0 {
 			frames = [][]string{blk.Lines}
@@ -735,6 +777,100 @@ func renderBlockFrame(blk Block, w int, maxBlockH int, baseDir string, isCursor 
 		b.WriteString(header)
 		for idx, l := range lines {
 			b.WriteString("\n")
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockBanner:
+		rendered := RenderASCIIBanner(blk.Text, blk.BannerStyle, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockGauge:
+		rendered := RenderGaugeBlock(blk.Text, w-4)
+		if isCursor {
+			b.WriteString(cursorMark + rendered)
+		} else {
+			b.WriteString("  " + rendered)
+		}
+
+	case BlockChart:
+		rendered := RenderChartBlock(blk.Text, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockSparkline:
+		rendered := RenderSparklineBlock(blk.Text, w-4)
+		if isCursor {
+			b.WriteString(cursorMark + rendered)
+		} else {
+			b.WriteString("  " + rendered)
+		}
+
+	case BlockPoll, BlockQuiz:
+		rendered := RenderPollBlock(blk, nil, -1, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockBadge:
+		rendered := RenderBadgeBlock(blk.Text, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockKPI:
+		rendered := RenderKPIBlock(blk.Text, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
+			if idx == 0 && isCursor {
+				b.WriteString(cursorMark + l)
+			} else {
+				b.WriteString("  " + l)
+			}
+		}
+
+	case BlockTimeline:
+		rendered := RenderTimelineBlock(blk.Lines, w-4)
+		for idx, l := range strings.Split(rendered, "\n") {
+			if idx > 0 {
+				b.WriteString("\n")
+			}
 			if idx == 0 && isCursor {
 				b.WriteString(cursorMark + l)
 			} else {
@@ -1047,7 +1183,8 @@ func renderSlide(slide Slide, w, h int, baseDir string, e Editor) string {
 	if maxBlockH < 8 {
 		maxBlockH = 8
 	}
-	visibleIndices := slide.VisibleBlockIndices()
+	revealStep := e.CurrentRevealStep(e.SlideIdx)
+	visibleIndices := slide.VisibleBlockIndicesAtStep(revealStep)
 	animFrame := e.CurrentAnimFrame(e.SlideIdx)
 	for _, idx := range visibleIndices {
 		blk := slide.Blocks[idx]
@@ -1057,13 +1194,46 @@ func renderSlide(slide Slide, w, h int, baseDir string, e Editor) string {
 		if isEditing {
 			editDraft = e.Draft
 		}
-		rendered := renderBlockFrame(blk, w, maxBlockH, baseDir, isCursor, isEditing, editDraft, e.CursorCol, e.ShowLineNumbers, animFrame)
+		var rendered string
+		if blk.Kind == BlockPoll || blk.Kind == BlockQuiz {
+			key := fmt.Sprintf("%d:%d", e.SlideIdx, idx)
+			var votes []int
+			if e.PollVotes != nil {
+				votes = e.PollVotes[key]
+			}
+			sel := -1
+			if e.QuizSelected != nil && e.QuizSelected[key] > 0 {
+				sel = e.QuizSelected[key] - 1
+			}
+			card := RenderPollBlock(blk, votes, sel, w-4)
+			cursorMark := currentTheme.LaserPointerStyle.Render("▸ ")
+			var sb strings.Builder
+			for lIdx, l := range strings.Split(card, "\n") {
+				if lIdx > 0 {
+					sb.WriteString("\n")
+				}
+				if lIdx == 0 && isCursor {
+					sb.WriteString(cursorMark + l)
+				} else {
+					sb.WriteString("  " + l)
+				}
+			}
+			rendered = sb.String()
+		} else {
+			rendered = renderBlockFrame(blk, w, maxBlockH, baseDir, isCursor, isEditing, editDraft, e.CursorCol, e.ShowLineNumbers, animFrame)
+		}
+		if e.SpotlightMode && !isCursor && len(visibleIndices) > 1 && rendered != "" {
+			rendered = dimStyle.Render(rendered)
+		}
 		if rendered != "" {
 			lines = append(lines, rendered)
 		}
 		if isCursor && e.RunningCode {
 			lines = append(lines, renderRunningCard(blk.Lang, w, e.SpinnerFrame, e.RunningElapsed()))
 		}
+	}
+	if pauses := slide.PauseCount(); pauses > 0 && revealStep < pauses && !e.FocusMode {
+		lines = append(lines, dimStyle.Render(fmt.Sprintf("  ▸ step %d/%d · Space/→ to reveal next", revealStep+1, pauses+1)))
 	}
 	if e.ShowRunner && e.RunnerResult != nil && !e.FocusMode {
 		lines = append(lines, renderRunnerCard(e.RunnerResult, w))
@@ -1079,7 +1249,31 @@ func renderSlide(slide Slide, w, h int, baseDir string, e Editor) string {
 		}
 		lines = append(lines, renderLoopCard(slide.Loop, pass, maxPasses, w))
 	}
-	return strings.Join(lines, "\n\n")
+	joined := strings.Join(lines, "\n\n")
+	if slide.Frame != "" && !e.FocusMode {
+		var bdr lipgloss.Border
+		switch strings.ToLower(slide.Frame) {
+		case "double":
+			bdr = lipgloss.DoubleBorder()
+		case "heavy", "thick":
+			bdr = lipgloss.ThickBorder()
+		case "ascii":
+			bdr = lipgloss.ASCIIBorder()
+		default:
+			bdr = lipgloss.RoundedBorder()
+		}
+		frameW := w - 2
+		if frameW < 24 {
+			frameW = 24
+		}
+		joined = lipgloss.NewStyle().
+			Border(bdr).
+			BorderForeground(lipgloss.Color(currentTheme.Accent)).
+			Width(frameW).
+			Padding(1, 2).
+			Render(joined)
+	}
+	return joined
 }
 
 func renderLoopCard(lcfg *LoopConfig, pass int, maxPasses int, w int) string {
@@ -1642,11 +1836,26 @@ func renderHelpModal(args ...int) string {
 }
 
 func renderProgressLine(curSlide, totalSlides, width int) string {
+	return renderProgressLineWithStyle(curSlide, totalSlides, width, "line")
+}
+
+func renderProgressLineWithStyle(curSlide, totalSlides, width int, style string) string {
 	if width <= 0 {
 		return ""
 	}
+	fillCh, emptyCh := "─", "─"
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case "blocks":
+		fillCh, emptyCh = "█", "░"
+	case "dots":
+		fillCh, emptyCh = "●", "○"
+	case "arrows":
+		fillCh, emptyCh = "▸", "·"
+	case "neon":
+		fillCh, emptyCh = "▬", "·"
+	}
 	if totalSlides <= 0 {
-		return currentTheme.ProgressLineDimStyle.Render(strings.Repeat("─", width))
+		return currentTheme.ProgressLineDimStyle.Render(strings.Repeat(emptyCh, width))
 	}
 	if curSlide < 1 {
 		curSlide = 1
@@ -1666,10 +1875,10 @@ func renderProgressLine(curSlide, totalSlides, width int) string {
 
 	var b strings.Builder
 	if filled > 0 {
-		b.WriteString(currentTheme.ProgressLineFilledStyle.Render(strings.Repeat("─", filled)))
+		b.WriteString(currentTheme.ProgressLineFilledStyle.Render(strings.Repeat(fillCh, filled)))
 	}
 	if unfilled > 0 {
-		b.WriteString(currentTheme.ProgressLineDimStyle.Render(strings.Repeat("─", unfilled)))
+		b.WriteString(currentTheme.ProgressLineDimStyle.Render(strings.Repeat(emptyCh, unfilled)))
 	}
 	return b.String()
 }
@@ -3145,7 +3354,24 @@ func View(d Deck, e Editor, width, height int) string {
 	if themeName == "" {
 		themeName = d.Theme
 	}
-	SetCurrentTheme(themeName)
+	themeOverrides := d.ThemeOverrides
+	if e.SlideIdx >= 0 && e.SlideIdx < len(d.Slides) && d.Slides[e.SlideIdx].Theme != "" {
+		base, ov := ParseThemeSpec(d.Slides[e.SlideIdx].Theme)
+		if base != "" {
+			themeName = base
+		}
+		if len(ov) > 0 {
+			merged := map[string]string{}
+			for k, v := range themeOverrides {
+				merged[k] = v
+			}
+			for k, v := range ov {
+				merged[k] = v
+			}
+			themeOverrides = merged
+		}
+	}
+	SetCurrentTheme(themeName, themeOverrides)
 
 	if width < 36 || height < 6 {
 		msg := fmt.Sprintf("Terminal too small (%dx%d)\nResize to at least 40x8", width, height)
@@ -3305,6 +3531,42 @@ func View(d Deck, e Editor, width, height int) string {
 		contentW = 32
 	}
 
+	headerTmpl := d.Header
+	if e.SlideIdx >= 0 && e.SlideIdx < len(d.Slides) && d.Slides[e.SlideIdx].Header != "" {
+		headerTmpl = d.Slides[e.SlideIdx].Header
+	}
+	headerBar := ""
+	if !e.ZenMode && headerTmpl != "" {
+		expanded := FormatTemplateBar(headerTmpl, d, e)
+		headerBar = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(currentTheme.Muted)).
+			Width(width).
+			Padding(0, 2).
+			Render(expanded)
+		bodyHeight--
+		if bodyHeight < 1 {
+			bodyHeight = 1
+		}
+	}
+
+	footerTmpl := d.Footer
+	if e.SlideIdx >= 0 && e.SlideIdx < len(d.Slides) && d.Slides[e.SlideIdx].Footer != "" {
+		footerTmpl = d.Slides[e.SlideIdx].Footer
+	}
+	footerBar := ""
+	if !e.ZenMode && footerTmpl != "" {
+		expanded := FormatTemplateBar(footerTmpl, d, e)
+		footerBar = lipgloss.NewStyle().
+			Foreground(lipgloss.Color(currentTheme.Muted)).
+			Width(width).
+			Padding(0, 2).
+			Render(expanded)
+		bodyHeight--
+		if bodyHeight < 1 {
+			bodyHeight = 1
+		}
+	}
+
 	content := ""
 	if e.SlideIdx < len(d.Slides) {
 		content = renderSlide(d.Slides[e.SlideIdx], contentW, bodyHeight, baseDir, e)
@@ -3328,6 +3590,10 @@ func View(d Deck, e Editor, width, height int) string {
 		body = lipgloss.PlaceHorizontal(width, lipgloss.Center, body)
 	}
 
+	if e.TransitionFrame > 0 {
+		body = ApplySlideTransition(body, e.EffectiveTransition(&d), e.TransitionFrame, width)
+	}
+
 	status := ""
 	if !e.ZenMode {
 		if e.Mode == ModeEdit {
@@ -3339,10 +3605,18 @@ func View(d Deck, e Editor, width, height int) string {
 
 	curSlide := e.SlideIdx + 1
 	totalSlides := len(d.Slides)
-	progressLine := renderProgressLine(curSlide, totalSlides, width)
+	progressLine := renderProgressLineWithStyle(curSlide, totalSlides, width, e.EffectiveProgressStyle(&d))
 
 	var sb strings.Builder
+	if headerBar != "" {
+		sb.WriteString(headerBar)
+		sb.WriteString("\n")
+	}
 	sb.WriteString(body)
+	if footerBar != "" {
+		sb.WriteString("\n")
+		sb.WriteString(footerBar)
+	}
 	if notesOverlay != "" {
 		sb.WriteString("\n")
 		sb.WriteString(notesOverlay)

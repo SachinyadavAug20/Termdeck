@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,15 @@ func AnimTickCmd(interval time.Duration) tea.Cmd {
 	}
 	return tea.Tick(interval, func(t time.Time) tea.Msg {
 		return AnimTickMsg(t)
+	})
+}
+
+// TransitionTickMsg drives fast multi-frame slide transitions.
+type TransitionTickMsg time.Time
+
+func TransitionTickCmd() tea.Cmd {
+	return tea.Tick(30*time.Millisecond, func(t time.Time) tea.Msg {
+		return TransitionTickMsg(t)
 	})
 }
 
@@ -130,6 +140,14 @@ type Editor struct {
 	ShowPalette       bool
 	PaletteCursor     int
 	PaletteQuery      string
+	RevealStep        map[int]int
+	PollVotes         map[string][]int
+	QuizSelected      map[string]int
+	TransitionMode    string
+	TransitionFrame   int
+	ProgressStyle     string
+	SpotlightMode     bool
+	PointerStyle      string
 }
 
 func NewEditor(filePath string) Editor {
@@ -142,7 +160,229 @@ func NewEditor(filePath string) Editor {
 		AutoplayLoop:      true,
 		LoopCounters:      make(map[int]int),
 		AnimFrames:        make(map[int]int),
+		RevealStep:        make(map[int]int),
+		PollVotes:         make(map[string][]int),
+		QuizSelected:      make(map[string]int),
 	}
+}
+
+// CurrentRevealStep returns the incremental reveal step for slideIdx.
+func (e Editor) CurrentRevealStep(slideIdx int) int {
+	if e.RevealStep == nil {
+		return 0
+	}
+	return e.RevealStep[slideIdx]
+}
+
+// AdvanceReveal reveals the next ::pause group on the current slide if any remain.
+func (e *Editor) AdvanceReveal(d *Deck) bool {
+	if d == nil || e.SlideIdx < 0 || e.SlideIdx >= len(d.Slides) {
+		return false
+	}
+	pauses := d.Slides[e.SlideIdx].PauseCount()
+	if pauses == 0 {
+		return false
+	}
+	if e.RevealStep == nil {
+		e.RevealStep = make(map[int]int)
+	}
+	cur := e.RevealStep[e.SlideIdx]
+	if cur < pauses {
+		e.RevealStep[e.SlideIdx] = cur + 1
+		e.Message = fmt.Sprintf("step %d/%d revealed", cur+2, pauses+1)
+		return true
+	}
+	return false
+}
+
+// RewindReveal hides the last revealed ::pause group on the current slide if step > 0.
+func (e *Editor) RewindReveal(d *Deck) bool {
+	if d == nil || e.SlideIdx < 0 || e.SlideIdx >= len(d.Slides) {
+		return false
+	}
+	if e.RevealStep == nil {
+		return false
+	}
+	cur := e.RevealStep[e.SlideIdx]
+	if cur > 0 {
+		e.RevealStep[e.SlideIdx] = cur - 1
+		return true
+	}
+	return false
+}
+
+// RevealAll reveals all ::pause steps on the current slide.
+func (e *Editor) RevealAll(d *Deck) {
+	if d == nil || e.SlideIdx < 0 || e.SlideIdx >= len(d.Slides) {
+		return
+	}
+	pauses := d.Slides[e.SlideIdx].PauseCount()
+	if pauses > 0 {
+		if e.RevealStep == nil {
+			e.RevealStep = make(map[int]int)
+		}
+		e.RevealStep[e.SlideIdx] = pauses
+		e.Message = "all steps revealed"
+	}
+}
+
+// EffectiveTransition returns the active slide transition mode.
+func (e Editor) EffectiveTransition(d *Deck) string {
+	if e.TransitionMode != "" {
+		return e.TransitionMode
+	}
+	if d != nil && d.Transition != "" {
+		return d.Transition
+	}
+	return "none"
+}
+
+// TriggerTransition starts a slide transition animation if enabled.
+func (e *Editor) TriggerTransition(d *Deck) {
+	mode := e.EffectiveTransition(d)
+	if mode != "" && mode != "none" {
+		e.TransitionFrame = TransitionTotalFrames
+	}
+}
+
+// CycleTransition cycles through built-in slide transition effects.
+func (e *Editor) CycleTransition(d *Deck) {
+	modes := []string{"none", "wipe", "slide-left", "dissolve"}
+	cur := e.EffectiveTransition(d)
+	next := modes[1]
+	for i, m := range modes {
+		if m == cur {
+			next = modes[(i+1)%len(modes)]
+			break
+		}
+	}
+	e.TransitionMode = next
+	e.Message = "transition: " + next
+}
+
+// EffectiveProgressStyle returns the active progress bar style.
+func (e Editor) EffectiveProgressStyle(d *Deck) string {
+	if e.ProgressStyle != "" {
+		return e.ProgressStyle
+	}
+	if d != nil && d.ProgressStyle != "" {
+		return d.ProgressStyle
+	}
+	return "line"
+}
+
+// CycleProgressStyle cycles through progress bar styles.
+func (e *Editor) CycleProgressStyle(d *Deck) {
+	styles := []string{"line", "blocks", "dots", "arrows", "neon"}
+	cur := e.EffectiveProgressStyle(d)
+	next := styles[1]
+	for i, s := range styles {
+		if s == cur {
+			next = styles[(i+1)%len(styles)]
+			break
+		}
+	}
+	e.ProgressStyle = next
+	e.Message = "progress style: " + next
+}
+
+// EffectivePointer returns the active laser pointer symbol.
+func (e Editor) EffectivePointer() string {
+	if e.PointerStyle != "" {
+		return e.PointerStyle
+	}
+	return "▸ "
+}
+
+// CyclePointerStyle cycles through laser pointer glyphs.
+func (e *Editor) CyclePointerStyle() {
+	gl := []string{"▸ ", "➤ ", "❯ ", "⚡", "◆ "}
+	cur := e.EffectivePointer()
+	next := gl[1]
+	for i, g := range gl {
+		if g == cur {
+			next = gl[(i+1)%len(gl)]
+			break
+		}
+	}
+	e.PointerStyle = next
+	e.Message = "pointer style: " + strings.TrimSpace(next)
+}
+
+// HandlePollQuizKey handles 0-9 key presses for interactive ::poll and ::quiz blocks.
+func (e *Editor) HandlePollQuizKey(key string, d *Deck) bool {
+	if d == nil || e.SlideIdx < 0 || e.SlideIdx >= len(d.Slides) {
+		return false
+	}
+	s := d.Slides[e.SlideIdx]
+	targetBlkIdx := -1
+	// Prefer focused block if it is a poll/quiz, else first poll/quiz on slide.
+	if e.BlockIdx >= 0 && e.BlockIdx < len(s.Blocks) {
+		if s.Blocks[e.BlockIdx].Kind == BlockPoll || s.Blocks[e.BlockIdx].Kind == BlockQuiz {
+			targetBlkIdx = e.BlockIdx
+		}
+	}
+	if targetBlkIdx == -1 {
+		for i, b := range s.Blocks {
+			if b.Kind == BlockPoll || b.Kind == BlockQuiz {
+				targetBlkIdx = i
+				break
+			}
+		}
+	}
+	if targetBlkIdx == -1 {
+		return false
+	}
+	blk := s.Blocks[targetBlkIdx]
+	opts := ParsePollOptions(blk.Lines)
+	if len(opts) == 0 {
+		return false
+	}
+	k := fmt.Sprintf("%d:%d", e.SlideIdx, targetBlkIdx)
+	if key == "0" {
+		if blk.Kind == BlockQuiz {
+			if e.QuizSelected != nil {
+				delete(e.QuizSelected, k)
+			}
+			e.Message = "quiz reset"
+		} else {
+			if e.PollVotes != nil {
+				delete(e.PollVotes, k)
+			}
+			e.Message = "poll votes reset"
+		}
+		return true
+	}
+	idx, err := strconv.Atoi(key)
+	if err != nil || idx < 1 || idx > len(opts) {
+		return false
+	}
+	optIdx := idx - 1
+	if blk.Kind == BlockQuiz {
+		if e.QuizSelected == nil {
+			e.QuizSelected = make(map[string]int)
+		}
+		e.QuizSelected[k] = optIdx + 1
+		if opts[optIdx].Correct {
+			e.Message = fmt.Sprintf("✔ Correct: %s", opts[optIdx].Label)
+		} else {
+			e.Message = fmt.Sprintf("✘ Incorrect (%s) — try another option", opts[optIdx].Label)
+		}
+		return true
+	}
+	if e.PollVotes == nil {
+		e.PollVotes = make(map[string][]int)
+	}
+	votes := e.PollVotes[k]
+	if len(votes) < len(opts) {
+		grown := make([]int, len(opts))
+		copy(grown, votes)
+		votes = grown
+	}
+	votes[optIdx]++
+	e.PollVotes[k] = votes
+	e.Message = fmt.Sprintf("voted [%d] %s (%d votes)", idx, opts[optIdx].Label, votes[optIdx])
+	return true
 }
 
 // CurrentAnimFrame returns the animation tick counter for a slide (raw counter;
@@ -740,7 +980,12 @@ func GetAllPaletteCommands() []PaletteCommand {
 		{ID: "blank", Title: "Blackout / Blank Screen", Description: "Blank the screen during Q&A or discussion; any key resumes", Shortcut: "b", Category: "Tools"},
 		{ID: "export_html", Title: "Export Standalone HTML Presentation", Description: "Generate single-file self-contained offline HTML deck", Shortcut: "E", Category: "Tools"},
 		{ID: "stats", Title: "Presentation Metrics & Telemetry", Description: "Inspect word count, ~130 WPM pacing, and block distribution", Shortcut: "S", Category: "Tools"},
-		{ID: "theme", Title: "Cycle Color Theme", Description: "Switch between 9 curated themes (Tokyo Night, Dracula, Nord, etc.)", Shortcut: "t", Category: "Tools"},
+		{ID: "theme", Title: "Cycle Color Theme", Description: "Switch between 12 curated themes (Tokyo Night, Synthwave, Rose Pine, etc.)", Shortcut: "t", Category: "Tools"},
+		{ID: "transition", Title: "Cycle Slide Transition Effect", Description: "Switch between none, wipe, slide-left, and dissolve slide transitions", Shortcut: "", Category: "Tools"},
+		{ID: "progress_style", Title: "Cycle Progress Bar Style", Description: "Switch between line, blocks, dots, arrows, and neon progress bars", Shortcut: "", Category: "Tools"},
+		{ID: "spotlight", Title: "Toggle Block Spotlight Mode", Description: "Dim all non-focused blocks on the slide to highlight the active block", Shortcut: "", Category: "Tools"},
+		{ID: "pointer_style", Title: "Cycle Laser Pointer Style", Description: "Switch block cursor glyph (▸, ➤, ❯, ⚡, ◆)", Shortcut: "", Category: "Tools"},
+		{ID: "reveal_all", Title: "Reveal All Incremental Steps", Description: "Show all ::pause / ::step blocks on the current slide immediately", Shortcut: "", Category: "Tools"},
 		{ID: "notes", Title: "Toggle Speaker Notes Overlay", Description: "Show private speaker notes at bottom of screen", Shortcut: "n", Category: "Tools"},
 		{ID: "zen", Title: "Toggle Clean Zen Mode", Description: "Hide status bar, shortcut hints, and progress line for a clean presentation canvas", Shortcut: "z", Category: "Tools"},
 		{ID: "line_numbers", Title: "Toggle Code Block Line Numbers", Description: "Show line numbers on code blocks and diffs", Shortcut: "L", Category: "Tools"},
@@ -1020,6 +1265,31 @@ func (e *Editor) ExecutePaletteCommand(cmdID string, d *Deck) tea.Cmd {
 
 	case "theme":
 		e.CycleTheme(d)
+		return nil
+
+	case "transition":
+		e.CycleTransition(d)
+		return nil
+
+	case "progress_style":
+		e.CycleProgressStyle(d)
+		return nil
+
+	case "spotlight":
+		e.SpotlightMode = !e.SpotlightMode
+		if e.SpotlightMode {
+			e.Message = "spotlight mode: on (non-focused blocks dimmed)"
+		} else {
+			e.Message = "spotlight mode: off"
+		}
+		return nil
+
+	case "pointer_style":
+		e.CyclePointerStyle()
+		return nil
+
+	case "reveal_all":
+		e.RevealAll(d)
 		return nil
 
 	case "notes":
@@ -1729,7 +1999,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			cols = 3
 		}
 		totalSlides := len(d.Slides)
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "o", "O":
 			e.ShowOverview = false
 			e.Message = ""
@@ -1781,7 +2057,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	}
 
 	if e.ShowStats {
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "S", "q", "ctrl+c":
 			e.ShowStats = false
 			return nil
@@ -1794,7 +2076,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		totalFiltered := len(filtered)
 
 		if e.GraphMapFiltering {
-			switch key {
+			if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 			case "esc":
 				e.GraphMapFiltering = false
 				return nil
@@ -1826,7 +2114,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			return nil
 		}
 
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "M", "m":
 			e.ShowGraphMap = false
 			e.GraphMapFiltering = false
@@ -1925,7 +2219,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	if e.ShowTrackModal {
 		tags := d.AllTags()
 		totalOptions := len(tags) + 1
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "K":
 			e.ShowTrackModal = false
 			return nil
@@ -1973,7 +2273,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	if e.ShowRouteModal {
 		routeNames := d.AllRouteNames()
 		totalOptions := len(routeNames) + 1
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "P":
 			e.ShowRouteModal = false
 			return nil
@@ -2020,7 +2326,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 
 	if e.ShowHistoryModal {
 		totalSteps := len(e.History) + 1
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "H":
 			e.ShowHistoryModal = false
 			return nil
@@ -2075,7 +2387,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 
 	if e.ShowPalette {
 		matches := FilterPaletteCommands(e.PaletteQuery)
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "ctrl+c":
 			e.ShowPalette = false
 			e.Message = "command palette closed"
@@ -2118,7 +2436,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	}
 
 	if e.ShowHelp {
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "?", "f1":
 			e.ShowHelp = false
 			e.Message = "help closed"
@@ -2150,7 +2474,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 
 	if e.ShowBranchHUD {
 		options := GetForkOptions(e.SlideIdx, *d, e.ActiveTrack, e.ActiveRoute)
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "J":
 			e.ShowBranchHUD = false
 			e.Message = "branch HUD closed"
@@ -2196,7 +2526,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 
 	if e.ShowWaypointModal {
 		candidates := FindWaypointCandidates(e.SlideIdx, *d, e.WaypointQuery)
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "W":
 			e.ShowWaypointModal = false
 			e.Message = "waypoint pathfinder closed"
@@ -2261,7 +2597,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		bg := BuildGraph(*d)
 		visitedMap := e.BuildVisitedMap()
 		radar := bg.CalculateRadarStats(*d, visitedMap, e.SlideIdx)
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "q", "V":
 			e.ShowRadarModal = false
 			e.Message = "graph exploration radar closed"
@@ -2317,7 +2659,13 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 	}
 
 	if e.FocusMode {
-		switch key {
+		if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
+	switch key {
 		case "esc", "f", "F", "q", "ctrl+c":
 			e.FocusMode = false
 			e.FocusScroll = 0
@@ -2377,6 +2725,12 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		return nil
 	}
 
+	if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
 	switch key {
 	case "q", "ctrl+c":
 		if e.Dirty && e.FilePath != "" {
@@ -2396,12 +2750,17 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			if blk != nil && blk.Kind == BlockBranch && blk.BranchTarget != "" {
 				if e.FollowBranch(blk.BranchTarget, d) {
 					e.Message = fmt.Sprintf("branch [%s] ──► %s", blk.BranchKey, blk.Text)
+					e.TriggerTransition(d)
 					return nil
 				}
 			}
 		}
+		if e.AdvanceReveal(d) {
+			return nil
+		}
 		if e.ActiveRoute != "" {
 			if e.NextRouteSlide(d) {
+				e.TriggerTransition(d)
 				return nil
 			}
 		}
@@ -2424,6 +2783,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 					e.SlideIdx = nextIdx
 					e.BlockIdx = 0
 					e.ClampBlockIdx(d)
+					e.TriggerTransition(d)
 					e.Message = fmt.Sprintf("✔ loop [%s] completed (%d/%d) ──► %s", loopLabel, maxPasses, maxPasses, exitTarget)
 					return nil
 				}
@@ -2436,6 +2796,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 				e.SlideIdx = nextIdx
 				e.BlockIdx = 0
 				e.ClampBlockIdx(d)
+				e.TriggerTransition(d)
 				return nil
 			}
 		}
@@ -2443,6 +2804,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			e.SlideIdx++
 			e.BlockIdx = 0
 			e.ClampBlockIdx(d)
+			e.TriggerTransition(d)
 		}
 
 	case "left", "h", "pgup":
@@ -2452,8 +2814,12 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		if e.Autoplay {
 			e.AutoplayCountdown = e.AutoplayInterval
 		}
+		if e.RewindReveal(d) {
+			return nil
+		}
 		if e.ActiveRoute != "" {
 			if e.PrevRouteSlide(d) {
+				e.TriggerTransition(d)
 				return nil
 			}
 		}
@@ -2463,6 +2829,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 				e.SlideIdx = prevIdx
 				e.BlockIdx = 0
 				e.ClampBlockIdx(d)
+				e.TriggerTransition(d)
 				return nil
 			}
 		}
@@ -2470,6 +2837,7 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			e.SlideIdx--
 			e.BlockIdx = 0
 			e.ClampBlockIdx(d)
+			e.TriggerTransition(d)
 		}
 
 	case "backspace":
@@ -2534,6 +2902,11 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 		e.ReturnToUpstreamFork(d)
 		return nil
 
+	case "0":
+		if e.HandlePollQuizKey("0", d) {
+			return nil
+		}
+
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		if e.ShowRunner {
 			e.ShowRunner = false
@@ -2547,8 +2920,12 @@ func (e *Editor) handleNav(key string, d *Deck) tea.Cmd {
 			if branch != nil {
 				if e.FollowBranch(branch.Target, d) {
 					e.Message = fmt.Sprintf("branch [%s] ──► %s", branch.Key, branch.Label)
+					e.TriggerTransition(d)
 					return nil
 				}
+			}
+			if e.HandlePollQuizKey(key, d) {
+				return nil
 			}
 		}
 
@@ -3003,6 +3380,12 @@ func (e *Editor) YankBlock(d *Deck) (string, error) {
 }
 
 func (e *Editor) handleEdit(key string, d *Deck) tea.Cmd {
+	if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
 	switch key {
 	case "esc", "ctrl+c":
 		e.CancelEdit()
@@ -3065,6 +3448,12 @@ func (e *Editor) handleEdit(key string, d *Deck) tea.Cmd {
 }
 
 func (e *Editor) handlePrompt(key string, d *Deck) tea.Cmd {
+	if d != nil && len(d.Keybinds) > 0 {
+		if cmdID, ok := d.Keybinds[key]; ok {
+			return e.ExecutePaletteCommand(cmdID, d)
+		}
+	}
+
 	switch key {
 	case "esc", "ctrl+c":
 		e.Mode = ModeNav
